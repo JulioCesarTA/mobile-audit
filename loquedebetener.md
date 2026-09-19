@@ -1,0 +1,3 @@
+mi proyecto web debe tener minimo
+frida firebase y mobfs
+mi proyecto cunado yo ejecute una apk local debe poder analizar la portabilidad de esa apk con ortos so anderoid mac , debe poder analizar renderminieto de la apk la cant de bateria wifi etc etc, despues pruebas de vulnerabilidades de la apk , medir el tiempo de respuesta simular muchos usuarios realizando algo simultáneamente y medir tiempos de respuesta. debe hacer pruebas de funcionaldiades , creame una aplicacion para probar cada una de esas cosas que te pedi, no deben ser aplicaciones grandes simplemente es para probar
