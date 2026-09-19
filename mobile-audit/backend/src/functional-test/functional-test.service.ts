@@ -171,6 +171,8 @@ export class FunctionalTestService {
     if (screenshotSaved) steps.push({ step: 'screenshot', ok: true });
 
     const passed = maestroPassed && !crashLog;
+    const pantalla = await this.screenText(adb);
+    const ai = await this.classify(flow, passed, pantalla);
 
     return {
       available: true,
@@ -184,7 +186,39 @@ export class FunctionalTestService {
           ? 'Se encontró un stack trace de crash durante o después del flujo.'
           : 'El flujo de Maestro no se completó (algún paso falló o no encontró lo que buscaba en pantalla).',
       screenshot: screenshotSaved ? `/functional-test/screenshot/${screenshotFile}` : null,
+      funcionalidad: ai.funcionalidad,
+      resultado: ai.resultado,
     };
+  }
+
+  /** Texto visible en pantalla al terminar el flujo (para que Ollama sepa qué pasó, sin usar la imagen). */
+  private async screenText(adb: string): Promise<string> {
+    try {
+      const { stdout } = await execAsync(`"${adb}" shell -tt uiautomator dump /dev/tty`, { maxBuffer: 1024 * 1024 * 10 });
+      const texts = [...stdout.matchAll(/text="([^"]*)"/g)].map((m) => m[1]).filter(Boolean);
+      return Array.from(new Set(texts)).join(' | ');
+    } catch {
+      return '';
+    }
+  }
+
+  /**
+   * Clasifica el flujo ya corrido con un modelo local de Ollama (http://localhost:11434) — solo
+   * redacta lo que ya pasó, no decide qué tocar, así un modelo chico/local no puede romper el test.
+   * Si Ollama no está instalado o no responde, cae a una descripción genérica en vez de fallar.
+   */
+  private async classify(flowYaml: string, passed: boolean, pantalla: string): Promise<{ funcionalidad: string; resultado: string }> {
+    const prompt = `Este es un flujo de prueba de una app mobile (Maestro YAML):\n${flowYaml}\nResultado: ${passed ? 'se completó sin errores' : 'falló algún paso'}.\nTexto visible en pantalla al terminar: "${pantalla}".\nRespondé SOLO JSON en español: {"funcionalidad": "nombre corto de la funcionalidad probada", "resultado": "una frase describiendo qué pasó"}.`;
+    try {
+      const res = await fetch('http://localhost:11434/api/generate', {
+        method: 'POST',
+        body: JSON.stringify({ model: process.env.OLLAMA_MODEL || 'llama3.1:8b', format: 'json', stream: false, prompt }),
+      });
+      const data: any = await res.json();
+      return JSON.parse(data.response);
+    } catch {
+      return { funcionalidad: 'Sin clasificar (Ollama no disponible)', resultado: pantalla || (passed ? 'Flujo completado.' : 'Flujo falló.') };
+    }
   }
 
   /** Flujo mínimo que funciona con cualquier app sin conocer sus textos/IDs de antemano. */
@@ -232,5 +266,305 @@ export class FunctionalTestService {
     const safe = path.basename(filename); // evita path traversal
     const fullPath = path.join(SCREENSHOTS_DIR, safe);
     return fs.existsSync(fullPath) ? fullPath : null;
+  }
+
+  // --- Grabación: el usuario navega a mano en el emulador. En vez de mirar solo el texto en
+  // pantalla (lo que permitía que la IA "viera" un botón como "Comprar" y alucinara que se usó
+  // sin haberlo tocado), esto compara capturas consecutivas de la jerarquía de UI para inferir
+  // qué tocó y qué escribió de verdad: si desaparece un botón, se infiere un tapOn; si cambia el
+  // valor de un campo de texto, se infiere un inputText. Corta solo al detectar el tap de logout.
+  private recordings = new Map<string, { actions: any[]; status: string; flows?: any }>();
+
+  private async screenNodesOnce(
+    adb: string,
+  ): Promise<{ text: string; className: string; password: boolean; clickable: boolean; bounds: [number, number, number, number] | null }[]> {
+    try {
+      const { stdout } = await execAsync(`"${adb}" shell -tt uiautomator dump /dev/tty`, { maxBuffer: 1024 * 1024 * 10 });
+      const nodes: { text: string; className: string; password: boolean; clickable: boolean; bounds: [number, number, number, number] | null }[] = [];
+      const re = /<node[^>]*>/g;
+      let m;
+      while ((m = re.exec(stdout))) {
+        const text = (m[0].match(/text="([^"]*)"/) || [])[1];
+        const className = (m[0].match(/class="([^"]*)"/) || [])[1] || '';
+        const password = /password="true"/.test(m[0]);
+        const clickable = /clickable="true"/.test(m[0]);
+        const boundsMatch = (m[0].match(/bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/) || []).slice(1).map(Number);
+        const bounds = boundsMatch.length === 4 ? ([boundsMatch[0], boundsMatch[1], boundsMatch[2], boundsMatch[3]] as [number, number, number, number]) : null;
+        if (text) nodes.push({ text, className, password, clickable, bounds });
+      }
+      return nodes;
+    } catch {
+      return [];
+    }
+  }
+
+  /**
+   * `uiautomator dump` a veces devuelve una lectura vieja o parcial si se lo llama muy seguido
+   * (limitación conocida de la herramienta, no de este código). Para no perder pasos por eso,
+   * lee dos veces seguidas y solo confía en el resultado si ambas coinciden.
+   */
+  private async screenNodes(
+    adb: string,
+  ): Promise<{ text: string; className: string; password: boolean; clickable: boolean; bounds: [number, number, number, number] | null }[]> {
+    let previous: string | null = null;
+    for (let i = 0; i < 5; i++) {
+      const nodes = await this.screenNodesOnce(adb);
+      // Una lectura sin ningún botón casi seguro es un dump parcial/corrupto (nuestra app
+      // siempre tiene al menos uno visible) — la descartamos aunque "coincida" con la anterior.
+      if (!nodes.some((n) => /Button/.test(n.className))) {
+        previous = null;
+        await new Promise((r) => setTimeout(r, 300));
+        continue;
+      }
+      const signature = nodes.map((n) => n.text).join('|');
+      if (signature === previous) return nodes;
+      previous = signature;
+      await new Promise((r) => setTimeout(r, 300));
+    }
+    return this.screenNodesOnce(adb);
+  }
+
+  /**
+   * `adb shell input tap` (útil para pruebas automatizadas) NO pasa por el dispositivo de touch
+   * real — no sirve para ver qué tocó un humano de verdad. Un toque real con el mouse en el
+   * emulador sí genera eventos crudos en /dev/input, legibles con `getevent`. Esto los escucha
+   * en vivo y devuelve coordenadas de pantalla reales cada vez que se detecta un touch-down,
+   * para saber CON CERTEZA qué botón se tocó (en vez de adivinar cuál de los botones viejos
+   * desapareció, que falla apenas cambian dos o más botones a la vez, como pasa en cualquier
+   * cambio de pantalla).
+   */
+  private startTouchCapture(adb: string): { taps: { ts: number; x: number; y: number }[]; stop: () => void } {
+    const taps: { ts: number; x: number; y: number }[] = [];
+    let scaleX = 1;
+    let scaleY = 1;
+    let lastX = 0;
+    let lastY = 0;
+    let proc: ReturnType<typeof spawn> | null = null;
+
+    (async () => {
+      try {
+        const { stdout: sizeOut } = await execAsync(`"${adb}" shell wm size`);
+        const size = (sizeOut.match(/(\d+)x(\d+)/) || []).slice(1).map(Number);
+        const { stdout: capsOut } = await execAsync(`"${adb}" shell getevent -lp`, { maxBuffer: 1024 * 1024 * 10 });
+        const maxX = Number((capsOut.match(/ABS_MT_POSITION_X\s*:.*max (\d+)/) || [])[1]) || 32767;
+        const maxY = Number((capsOut.match(/ABS_MT_POSITION_Y\s*:.*max (\d+)/) || [])[1]) || 32767;
+        if (size.length === 2) {
+          scaleX = size[0] / maxX;
+          scaleY = size[1] / maxY;
+        }
+      } catch {
+        // seguimos con la escala por default si no se pudo consultar
+      }
+
+      proc = spawn(adb, ['shell', 'getevent', '-lt']);
+      let buffer = '';
+      proc.stdout?.on('data', (d) => {
+        buffer += d.toString();
+        const lines = buffer.split('\n');
+        buffer = lines.pop() || '';
+        for (const line of lines) {
+          const xMatch = line.match(/ABS_MT_POSITION_X\s+([0-9a-f]+)/i);
+          const yMatch = line.match(/ABS_MT_POSITION_Y\s+([0-9a-f]+)/i);
+          if (xMatch) lastX = parseInt(xMatch[1], 16);
+          if (yMatch) lastY = parseInt(yMatch[1], 16);
+          const trackingId = line.match(/ABS_MT_TRACKING_ID\s+([0-9a-f]+)/i);
+          if (trackingId && trackingId[1].toLowerCase() !== 'ffffffff') {
+            taps.push({ ts: Date.now(), x: Math.round(lastX * scaleX), y: Math.round(lastY * scaleY) });
+            if (taps.length > 50) taps.shift();
+          }
+        }
+      });
+      proc.on('error', () => {});
+    })();
+
+    return {
+      taps,
+      stop: () => proc?.kill(),
+    };
+  }
+
+  async startRecording(apkId: string) {
+    const adb = await this.resolveAdb();
+    if (!adb) return { available: false, message: 'No se encontró adb.' };
+    const apk = this.apkService.get(apkId);
+    const packageName = apk.manifest?.package;
+    if (!packageName) return { available: true, error: 'No se pudo determinar el nombre de paquete del APK.' };
+
+    // Si la pantalla del emulador se duerme por inactividad mientras el usuario piensa qué
+    // tocar, el grabador se queda ciego (no hay nada que leer). `stayon` la mantiene despierta
+    // mientras dure la grabación, sea cual sea el timeout configurado en el dispositivo.
+    await execAsync(`"${adb}" shell input keyevent KEYCODE_WAKEUP`).catch(() => {});
+    await execAsync(`"${adb}" shell svc power stayon true`).catch(() => {});
+    await execAsync(`"${adb}" install -r "${apk.filePath}"`, { maxBuffer: 1024 * 1024 * 20 });
+    await execAsync(`"${adb}" shell monkey -p ${packageName} -c android.intent.category.LAUNCHER 1`).catch(() => {});
+    await new Promise((r) => setTimeout(r, 2000));
+
+    const id = crypto.randomUUID();
+    const rec = { actions: [] as any[], status: 'recording' as string, flows: undefined as any };
+    this.recordings.set(id, rec);
+
+    const touch = this.startTouchCapture(adb);
+    const baseline = await this.screenNodes(adb);
+    let lastNodes = baseline;
+    let lastButtons = baseline.filter((n) => /Button/.test(n.className)).map((n) => n.text);
+    let lastEdits = baseline.filter((n) => /EditText/.test(n.className));
+    let screenHints = lastEdits.map((n) => n.text);
+
+    /** Busca, entre los toques reales capturados, uno reciente que caiga dentro de algún
+     * elemento tocable de la pantalla ANTERIOR — así sabemos con certeza cuál se tocó en vez
+     * de adivinar cuál de los botones que desaparecieron fue. */
+    const resolveTappedByCoords = (): string | null => {
+      const recent = touch.taps.filter((t) => Date.now() - t.ts < 4000);
+      for (let i = recent.length - 1; i >= 0; i--) {
+        const { x, y } = recent[i];
+        const hit = lastNodes
+          .filter((n) => n.clickable && n.bounds && x >= n.bounds[0] && x <= n.bounds[2] && y >= n.bounds[1] && y <= n.bounds[3])
+          .sort((a, b) => (a.bounds![2] - a.bounds![0]) * (a.bounds![3] - a.bounds![1]) - (b.bounds![2] - b.bounds![0]) * (b.bounds![3] - b.bounds![1]))[0];
+        if (hit) return hit.text;
+      }
+      return null;
+    };
+
+    const startedAt = Date.now();
+    // Recursivo con setTimeout (no setInterval): cada lectura de uiautomator dump puede tardar
+    // más de un tick si hace reintentos por estabilidad. Con setInterval eso hacía que dos
+    // lecturas corrieran en paralelo sobre el mismo dispositivo y se corrompieran entre sí.
+    // Este loop espera a que termine una vuelta completa antes de arrancar la siguiente.
+    const tick = async () => {
+      if (rec.status !== 'recording') return;
+      const nodes = await this.screenNodes(adb);
+      if (!nodes.length) {
+        setTimeout(tick, 1500);
+        return;
+      }
+      const buttons = nodes.filter((n) => /Button/.test(n.className)).map((n) => n.text);
+      const edits = nodes.filter((n) => /EditText/.test(n.className));
+
+      if (buttons.join('|') !== lastButtons.join('|')) {
+        // Preferimos la coordenada real del toque (siempre correcta); si no hay señal de touch
+        // disponible (por ejemplo, se navegó con taps sintéticos de `adb shell input`, que no
+        // generan eventos de touch reales), caemos al heurístico viejo como mejor esfuerzo.
+        const tapped = resolveTappedByCoords() || lastButtons.find((b) => !buttons.includes(b));
+        if (tapped) rec.actions.push({ type: 'tap', text: tapped });
+        screenHints = edits.map((n) => n.text);
+      } else {
+        edits.forEach((n, i) => {
+          const val = n.text;
+          if (val && val !== lastEdits[i]?.text && val !== screenHints[i]) {
+            // Android oculta el texto real de los campos de contraseña (por diseño, no se
+            // puede leer desde la jerarquía de UI) — dejamos un placeholder explícito en vez
+            // de grabar los puntos enmascarados, que romperían el YAML si se corre tal cual.
+            const value = n.password ? '<completar contraseña>' : val;
+            const field = screenHints[i] || `campo ${i + 1}`;
+            // Si un humano escribe letra por letra, cada poll puede ver un valor parcial
+            // ("p", "pe", "ped"...): en vez de grabar una acción por tecla, actualizamos la
+            // última acción de este mismo campo con el valor más reciente.
+            const last = rec.actions[rec.actions.length - 1];
+            if (last?.type === 'input' && last.field === field) last.value = value;
+            else rec.actions.push({ type: 'input', field, value });
+          }
+        });
+      }
+      lastNodes = nodes;
+      lastButtons = buttons;
+      lastEdits = edits;
+
+      const loggedOut = rec.actions.some((a) => a.type === 'tap' && /cerrar sesi[oó]n|logout|salir/i.test(a.text));
+      const timedOut = Date.now() - startedAt > 5 * 60 * 1000;
+      if (loggedOut || timedOut) {
+        touch.stop();
+        await execAsync(`"${adb}" shell svc power stayon false`).catch(() => {});
+        rec.status = 'processing';
+        rec.flows = await this.segmentFlows(packageName, rec.actions);
+        rec.status = 'done';
+        return;
+      }
+      setTimeout(tick, 1500);
+    };
+    setTimeout(tick, 1500);
+
+    return { available: true, recordingId: id, packageName };
+  }
+
+  getRecording(id: string) {
+    const rec = this.recordings.get(id);
+    if (!rec) return { available: false, message: 'No existe esa grabación.' };
+    return { available: true, status: rec.status, steps: rec.actions.length, flows: rec.flows?.flows, fullYaml: rec.flows?.fullYaml };
+  }
+
+  /**
+   * Arma un YAML de Maestro válido a partir de una lista de acciones reales (nunca inventadas).
+   * `resetState`: solo el YAML completo y el primer flujo arrancan limpios (`clearState: true`)
+   * — los demás fragmentos (crear producto, comprar...) asumen que ya estás logueado como
+   * quedaste al final del flujo anterior; si les pusiéramos clearState también, al correrlos
+   * solos te mandarían de nuevo al login y fallarían por no encontrar sus botones.
+   */
+  private actionsToYaml(appId: string, actions: any[], resetState = true): string {
+    const lines = resetState ? [`appId: ${appId}`, '---', '- launchApp:', '    clearState: true'] : [`appId: ${appId}`, '---', '- launchApp'];
+    for (const a of actions) {
+      if (a.type === 'tap') lines.push(`- tapOn: "${a.text}"`);
+      else if (a.type === 'input') {
+        lines.push(`- tapOn: "${a.field}"`);
+        lines.push(`- inputText: "${a.value}"`);
+      }
+    }
+    return lines.join('\n') + '\n';
+  }
+
+  /**
+   * Agrupa las acciones reales (no texto de pantalla) en flujos de negocio con Ollama, y arma el
+   * YAML de cada flujo con código propio (no con la IA) para garantizar que sea válido y fiel a
+   * lo que realmente se tocó. Si Ollama falla, devuelve todo como un único flujo sin clasificar
+   * en vez de perder la grabación.
+   */
+  private async segmentFlows(appId: string, actions: any[]): Promise<any> {
+    if (!actions.length) return [];
+    const describe = (a: any) => (a.type === 'tap' ? `tocó "${a.text}"` : `escribió "${a.value}" en el campo "${a.field}"`);
+    const lineas = actions.map(describe);
+    const numeradas = lineas.map((l, i) => `${i + 1}. ${l}`).join('\n');
+    // Le pedimos que copie el texto exacto de la primera y última acción de cada flujo, no que
+    // cuente números de índice: un modelo chico local cuenta mal en listas largas (probado:
+    // devolvía rangos vacíos o desplazados), pero copiar texto literal lo hace bien. Con el
+    // texto exacto buscamos el índice real nosotros mismos, sin depender de que cuente bien.
+    const prompt = `Esta es la secuencia real de acciones (toques y textos escritos) que un usuario hizo navegando una app mobile de e-commerce, en orden:\n${numeradas}\nAgrupalas en flujos de negocio de principio a fin (ej: iniciar sesión, crear usuario, crear producto, comprar producto). Para cada flujo, copiá TEXTUAL (palabra por palabra, tal cual aparece arriba) la primera y la última acción que le pertenecen. No inventes acciones que no estén en la lista. Respondé SOLO JSON en español: {"flows": [{"nombre": "...", "resumen": "...", "primera_accion": "copia textual", "ultima_accion": "copia textual"}]}.`;
+    let flows: any[];
+    try {
+      // Esta tarea (copiar texto exacto de una lista larga) le sale mal a modelos chicos como
+      // llama3.2:3b (probado: devolvía literalmente el placeholder "copia textual" del prompt
+      // en vez de copiar de verdad) — acá usamos siempre el modelo grande sin importar
+      // OLLAMA_MODEL, total esto corre una sola vez al final de la grabación, no en cada click.
+      const res = await fetch('http://localhost:11434/api/generate', {
+        method: 'POST',
+        body: JSON.stringify({ model: process.env.OLLAMA_SEGMENT_MODEL || 'llama3.1:8b', format: 'json', stream: false, prompt }),
+      });
+      const data: any = await res.json();
+      flows = JSON.parse(data.response).flows;
+    } catch {
+      flows = [];
+    }
+
+    const fullYaml = this.actionsToYaml(appId, actions);
+    if (!flows.length) {
+      return { fullYaml, flows: [{ nombre: 'Sesión completa (sin clasificar, Ollama no disponible)', resumen: 'Todas las acciones grabadas, en orden.' }] };
+    }
+
+    // Comparamos ignorando comillas: el modelo a veces copia el texto sin las comillas que nuestra
+    // lista sí tiene (`tocó "Crear cuenta"` vs `tocó Crear cuenta`), que si no rompía el match.
+    const norm = (s: string) => s.replace(/"/g, '').trim();
+    const findIndex = (needle: string) => lineas.findIndex((l) => norm(l) === norm(needle) || norm(l).includes(norm(needle)) || norm(needle).includes(norm(l)));
+    const named = flows.map((f, i) => {
+      const desdeIdx = findIndex(f.primera_accion || '');
+      const hastaIdx = findIndex(f.ultima_accion || '');
+      // Si no pudimos ubicar el texto en la lista real (el modelo lo parafraseó en vez de
+      // copiarlo), no inventamos un rango: mejor mostrar el nombre/resumen sin YAML partido
+      // que un YAML incompleto o de otro flujo.
+      if (desdeIdx === -1 || hastaIdx === -1 || hastaIdx < desdeIdx) {
+        return { nombre: f.nombre, resumen: f.resumen, yaml: null };
+      }
+      // Solo el primer flujo arranca de una app recién instalada/deslogueada; los siguientes
+      // continúan desde donde dejó el anterior (ya logueado), así que no les reseteamos el estado.
+      return { nombre: f.nombre, resumen: f.resumen, yaml: this.actionsToYaml(appId, actions.slice(desdeIdx, hastaIdx + 1), i === 0) };
+    });
+    return { fullYaml, flows: named };
   }
 }

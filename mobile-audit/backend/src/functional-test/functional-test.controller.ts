@@ -16,6 +16,16 @@ export class FunctionalTestController {
     return this.service.runSmokeTest(apkId, body?.flowYaml);
   }
 
+  @Post('apk/:apkId/record')
+  startRecording(@Param('apkId') apkId: string) {
+    return this.service.startRecording(apkId);
+  }
+
+  @Get('record/:recordingId')
+  getRecording(@Param('recordingId') recordingId: string) {
+    return this.service.getRecording(recordingId);
+  }
+
   @Get('screenshot/:filename')
   getScreenshot(@Param('filename') filename: string, @Res() res: Response) {
     const filePath = this.service.getScreenshotPath(filename);

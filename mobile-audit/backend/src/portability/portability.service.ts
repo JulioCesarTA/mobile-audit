@@ -152,6 +152,108 @@ export class PortabilityService {
     return this.analyze(apk.filePath, devices, apk.manifest?.package);
   }
 
+  /**
+   * Portabilidad estática: no ejecuta nada, solo lee lo que el APK ya declara
+   * (AndroidManifest.xml + carpetas lib/<abi>/). No depende de gcloud ni de cuota de Firebase
+   * Test Lab — corre siempre, al toque, con cualquier APK ya subido.
+   *
+   * Complementa (no reemplaza) el resultado de Firebase Test Lab: esto dice qué debería andar
+   * SEGÚN lo que la app declara; Test Lab confirma si REALMENTE arranca en un dispositivo real.
+   */
+  analyzeStatic(apkId: string) {
+    const apk = this.apkService.get(apkId);
+    const manifest = apk.manifest || {};
+    if (manifest.parseError) {
+      return { available: false, message: `No se pudo leer el manifest: ${manifest.parseError}` };
+    }
+
+    const minSdk = Number(manifest?.usesSdk?.minSdkVersion) || null;
+    const targetSdk = Number(manifest?.usesSdk?.targetSdkVersion) || null;
+    const maxSdk = Number(manifest?.usesSdk?.maxSdkVersion) || null;
+    const osRange = {
+      minSdk,
+      targetSdk,
+      maxSdk,
+      minAndroid: minSdk ? this.androidVersionName(minSdk) : null,
+      targetAndroid: targetSdk ? this.androidVersionName(targetSdk) : null,
+    };
+
+    // El único corte real de "corre / no corre" es minSdkVersion (y maxSdkVersion si existe,
+    // aunque casi nadie lo declara hoy). targetSdkVersion NO limita en qué versiones anda: solo
+    // le dice a Android qué comportamientos/compatibilidad debe aplicar. Lo separamos para no
+    // dar a entender que "corre entre minSdk y targetSdk" (falso: puede correr en versiones
+    // mucho más nuevas que el target sin problema).
+    const runsOn = minSdk
+      ? maxSdk
+        ? `Desde ${this.androidVersionName(minSdk)} hasta ${this.androidVersionName(maxSdk)}.`
+        : `Desde ${this.androidVersionName(minSdk)} en adelante (incluye todas las versiones más nuevas).`
+      : 'No se pudo determinar (el manifest no declara minSdkVersion).';
+    const doesNotRunOn = minSdk
+      ? `Android API ${minSdk - 1} o menor (versiones anteriores a ${this.androidVersionName(minSdk)}) — el sistema operativo bloquea la instalación directamente, no es un bug de la app.${
+          maxSdk ? ` Tampoco en versiones más nuevas que ${this.androidVersionName(maxSdk)} (declara maxSdkVersion, algo muy inusual hoy).` : ''
+        }`
+      : null;
+    const targetSdkNote = targetSdk
+      ? `El target (${this.androidVersionName(targetSdk)}) no limita en qué versiones corre: solo define qué comportamientos de compatibilidad de Android usa. Podría no beneficiarse de mejoras de versiones más nuevas que el target, pero igual arranca en ellas.`
+      : null;
+
+    const archs: string[] = apk.architectures || [];
+    const architectures =
+      archs.length > 0
+        ? archs.map((a) => ({ abi: a, description: this.abiDescription(a) }))
+        : [];
+    const nativeCodeNote =
+      archs.length === 0
+        ? 'No se encontraron librerías nativas propias (lib/<abi>/): la app corre sobre ART/bytecode y no depende de una arquitectura de CPU específica.'
+        : !archs.some((a) => a.includes('64'))
+          ? 'Ojo: solo declara ABIs de 32 bits. Google Play exige que las apps nuevas incluyan una versión de 64 bits; puede fallar la publicación o el rendimiento en equipos que ya no soportan 32 bits.'
+          : null;
+
+    const usesFeatures: Array<{ name: string; required?: boolean }> = manifest.usesFeatures || [];
+    const requiredFeatures = usesFeatures.filter((f) => f.required !== false);
+    const optionalFeatures = usesFeatures.filter((f) => f.required === false);
+
+    return {
+      available: true,
+      packageName: manifest.package,
+      osRange,
+      runsOn,
+      doesNotRunOn,
+      targetSdkNote,
+      architectures,
+      nativeCodeNote,
+      requiredFeatures: requiredFeatures.map((f) => ({
+        name: f.name,
+        note: 'Hardware/software obligatorio: Google Play oculta la app en dispositivos que no lo tengan.',
+      })),
+      optionalFeatures: optionalFeatures.map((f) => ({
+        name: f.name,
+        note: 'Declarado como opcional: la app debe chequear en runtime si está disponible.',
+      })),
+    };
+  }
+
+  private androidVersionName(apiLevel: number): string {
+    const table: Record<number, string> = {
+      21: '5.0 Lollipop', 22: '5.1 Lollipop', 23: '6.0 Marshmallow', 24: '7.0 Nougat',
+      25: '7.1 Nougat', 26: '8.0 Oreo', 27: '8.1 Oreo', 28: '9 Pie', 29: '10',
+      30: '11', 31: '12', 32: '12L', 33: '13', 34: '14', 35: '15', 36: '16',
+    };
+    const name = table[apiLevel];
+    return name ? `Android ${name} (API ${apiLevel})` : `API ${apiLevel}`;
+  }
+
+  private abiDescription(abi: string): string {
+    const table: Record<string, string> = {
+      'arm64-v8a': 'ARM 64-bit — la mayoría de los celulares modernos (2017+)',
+      'armeabi-v7a': 'ARM 32-bit — celulares viejos/gama baja',
+      armeabi: 'ARM 32-bit muy viejo (pre-2011), casi ningún dispositivo actual',
+      x86_64: 'Intel/AMD 64-bit — emuladores y algunos Chromebooks/tablets',
+      x86: 'Intel/AMD 32-bit — emuladores viejos, muy raro en dispositivos reales',
+    };
+    return table[abi] || 'Arquitectura no reconocida';
+  }
+
   async analyze(apkPath: string, devices?: DeviceSpec[], packageName?: string) {
     const st = await this.status();
     if (!st.available) return st;
@@ -170,9 +272,9 @@ export class PortabilityService {
     this.logger.log(`Corriendo Firebase Test Lab: ${targetDevices.map((d) => `${d.model}@${d.version}`).join(', ')}`);
 
     try {
-      const { stdout } = await execAsync(cmd, { maxBuffer: 1024 * 1024 * 20, timeout: 15 * 60 * 1000 });
+      const { stdout, stderr } = await execAsync(cmd, { maxBuffer: 1024 * 1024 * 20, timeout: 15 * 60 * 1000 });
       const raw = JSON.parse(stdout);
-      return this.buildCompatibilityReport(packageName, targetDevices, raw);
+      return this.buildCompatibilityReport(packageName, targetDevices, raw, stderr);
     } catch (err: any) {
       // gcloud a veces manda el JSON útil igual habiendo terminado con exit code != 0
       // (por ejemplo cuando algún dispositivo del lote falla el robo test).
@@ -180,7 +282,7 @@ export class PortabilityService {
       if (stdout) {
         try {
           const raw = JSON.parse(stdout);
-          return this.buildCompatibilityReport(packageName, targetDevices, raw);
+          return this.buildCompatibilityReport(packageName, targetDevices, raw, err.stderr);
         } catch {
           // sigue al error genérico
         }
@@ -189,17 +291,41 @@ export class PortabilityService {
     }
   }
 
-  private buildCompatibilityReport(packageName: string | undefined, requested: DeviceSpec[], raw: any) {
+  private buildCompatibilityReport(packageName: string | undefined, requested: DeviceSpec[], raw: any, stderr?: string) {
+    // gcloud --format=json solo da un texto plano por eje ("MODEL-VERSION-LOCALE-ORIENTATION"),
+    // no un objeto: hay que partirlo. El link al detalle del test tampoco viene en el JSON,
+    // solo como texto suelto en stderr ("Test results will be streamed to [URL]"), y es un único
+    // link para toda la matriz (todos los dispositivos de esta corrida), no uno por dispositivo.
+    const webViewerUrl =
+      stderr?.match(/Test results will be streamed to \[\s*(\S+)\s*\]/)?.[1] ||
+      stderr?.match(/More details are available at \[\s*(\S+)\s*\]/)?.[1] ||
+      null;
+
     const results = Array.isArray(raw) ? raw : raw?.testResults || raw?.matrices || [raw];
     const matrix = results.map((r: any) => {
-      const axis = r.axis_value || r.axisValue || {};
       const outcome = r.outcome || r.testExecutions?.[0]?.testStatus || 'DESCONOCIDO';
+      let model = 'desconocido';
+      let version = 'desconocido';
+      const axisValue = r.axis_value || r.axisValue;
+      if (typeof axisValue === 'string') {
+        // "MediumPhone.arm-30-en-portrait" -> orientation, locale y version son siempre
+        // el último, anteúltimo y antepenúltimo campo; el resto (por si el modelo tuviera
+        // guiones) es el model id.
+        const parts = axisValue.split('-');
+        if (parts.length >= 4) {
+          version = parts[parts.length - 3];
+          model = parts.slice(0, parts.length - 3).join('-');
+        }
+      } else if (axisValue && typeof axisValue === 'object') {
+        model = axisValue.model_id || axisValue.model || model;
+        version = axisValue.version_id || axisValue.version || version;
+      }
       return {
-        model: axis.model_id || axis.model || 'desconocido',
-        version: axis.version_id || axis.version || 'desconocido',
+        model,
+        version,
         outcome,
         passed: /pass/i.test(String(outcome)),
-        webViewerUrl: r.web_viewer_url || r.webViewerUrl || null,
+        webViewerUrl,
       };
     });
 

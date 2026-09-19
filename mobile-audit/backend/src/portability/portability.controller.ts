@@ -19,4 +19,9 @@ export class PortabilityController {
   analyzeFromApk(@Param('apkId') apkId: string, @Body() body: { devices?: DeviceSpec[] }) {
     return this.service.analyzeFromApk(apkId, body?.devices);
   }
+
+  @Get('apk/:apkId/static')
+  analyzeStatic(@Param('apkId') apkId: string) {
+    return this.service.analyzeStatic(apkId);
+  }
 }

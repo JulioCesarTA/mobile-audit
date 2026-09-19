@@ -36,6 +36,11 @@ export async function runPortabilityTest(apkId: string, devices?: { model: strin
   return handle(res);
 }
 
+export async function getPortabilityStatic(apkId: string) {
+  const res = await fetch(`${API_BASE}/portability/apk/${apkId}/static`);
+  return handle(res);
+}
+
 // --- Rendimiento (Perfetto) ---
 
 export async function getPerformanceStatus() {
@@ -61,5 +66,15 @@ export async function runFunctionalTest(apkId: string, flowYaml?: string) {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ flowYaml }),
   });
+  return handle(res);
+}
+
+export async function startRecording(apkId: string) {
+  const res = await fetch(`${API_BASE}/functional-test/apk/${apkId}/record`, { method: 'POST' });
+  return handle(res);
+}
+
+export async function getRecording(recordingId: string) {
+  const res = await fetch(`${API_BASE}/functional-test/record/${recordingId}`);
   return handle(res);
 }

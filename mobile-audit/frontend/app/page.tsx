@@ -5,11 +5,14 @@ import {
   uploadApk,
   getPortabilityStatus,
   getPortabilityDevices,
+  getPortabilityStatic,
   runPortabilityTest,
   getPerformanceStatus,
   runPerformanceTest,
   getFunctionalStatus,
   runFunctionalTest,
+  startRecording,
+  getRecording,
 } from '@/lib/api';
 
 type Tab = 'portabilidad' | 'rendimiento' | 'funcional';
@@ -27,6 +30,7 @@ export default function Home() {
   const [portabilidadResult, setPortabilidadResult] = useState<any>(null);
   const [portabilidadRunning, setPortabilidadRunning] = useState(false);
   const [devices, setDevices] = useState<any>(null);
+  const [portabilidadStatic, setPortabilidadStatic] = useState<any>(null);
 
   const [rendimientoResult, setRendimientoResult] = useState<any>(null);
   const [rendimientoRunning, setRendimientoRunning] = useState(false);
@@ -35,6 +39,7 @@ export default function Home() {
   const [funcionalResult, setFuncionalResult] = useState<any>(null);
   const [funcionalRunning, setFuncionalRunning] = useState(false);
   const [flowYaml, setFlowYaml] = useState('');
+  const [recording, setRecording] = useState<any>(null);
 
   useEffect(() => {
     getPortabilityStatus().then(setPortabilidadStatus).catch(() => {});
@@ -49,11 +54,17 @@ export default function Home() {
     setError(null);
     setApk(null);
     setPortabilidadResult(null);
+    setPortabilidadStatic(null);
     setRendimientoResult(null);
     setFuncionalResult(null);
     try {
       const result = await uploadApk(file);
       setApk(result);
+      getPortabilityStatic(result.id).then(setPortabilidadStatic).catch(() => {});
+      if (funcionalStatus?.available) {
+        setTab('funcional');
+        runFuncional(result.id);
+      }
     } catch (err: any) {
       setError(err.message || 'Error al subir el APK. ¿Está el backend corriendo en el puerto 3001?');
     } finally {
@@ -91,18 +102,47 @@ export default function Home() {
     }
   }
 
-  async function runFuncional() {
-    if (!apk) return;
+  async function runFuncional(apkIdOverride?: string) {
+    const id = apkIdOverride || apk?.id;
+    if (!id) return;
     setFuncionalRunning(true);
     setError(null);
     try {
-      setFuncionalResult(await runFunctionalTest(apk.id, flowYaml || undefined));
+      setFuncionalResult(await runFunctionalTest(id, flowYaml || undefined));
     } catch (err: any) {
       setError(err.message);
     } finally {
       setFuncionalRunning(false);
     }
   }
+
+  async function grabarNavegacion() {
+    if (!apk) return;
+    setError(null);
+    try {
+      const started = await startRecording(apk.id);
+      if (!started.available) { setError(started.message); return; }
+      setRecording({ status: 'recording', recordingId: started.recordingId });
+    } catch (err: any) {
+      setError(err.message);
+    }
+  }
+
+  useEffect(() => {
+    if (!recording || recording.status === 'done') return;
+    const timer = setInterval(async () => {
+      const r = await getRecording(recording.recordingId).catch(() => null);
+      if (r && r.available === false) {
+        // El backend se reinició (o se cayó) y perdió la grabación en memoria: si no
+        // avisamos esto explícitamente, el botón se queda diciendo "Grabando…" para
+        // siempre sin que se note que ya no hay nada corriendo del otro lado.
+        setRecording({ status: 'error', error: r.message || 'Se perdió la conexión con la grabación.' });
+        return;
+      }
+      if (r) setRecording({ ...recording, ...r });
+    }, 2000);
+    return () => clearInterval(timer);
+  }, [recording]);
 
   return (
     <div className="container">
@@ -159,6 +199,7 @@ export default function Home() {
               onRun={runPortabilidad}
               devices={devices}
               onLoadDevices={loadDevices}
+              staticResult={portabilidadStatic}
             />
           )}
           {tab === 'rendimiento' && (
@@ -178,7 +219,9 @@ export default function Home() {
               running={funcionalRunning}
               flowYaml={flowYaml}
               onFlowYamlChange={setFlowYaml}
-              onRun={runFuncional}
+              onRun={() => runFuncional()}
+              recording={recording}
+              onGrabar={grabarNavegacion}
             />
           )}
         </div>
@@ -193,9 +236,82 @@ function StatusBanner({ status }: { status: any }) {
   return null;
 }
 
-function PortabilidadView({ status, result, running, onRun, devices, onLoadDevices }: any) {
+function PortabilidadView({ status, result, running, onRun, devices, onLoadDevices, staticResult }: any) {
   return (
     <div>
+      <h2>Compatibilidad declarada (análisis estático, instantáneo)</h2>
+      <p className="muted">
+        Lee directamente lo que el APK declara (AndroidManifest.xml + librerías nativas) — no
+        ejecuta nada, no depende de gcloud ni de cuota de Firebase Test Lab. Dice qué debería andar
+        según lo declarado; la sección de abajo confirma si REALMENTE arranca en un dispositivo real.
+      </p>
+      {staticResult?.error && <div className="finding warning">{staticResult.error}</div>}
+      {staticResult?.available && (
+        <div style={{ marginBottom: 24 }}>
+          <div className="finding ok" style={{ borderLeftColor: 'var(--ok)' }}>
+            <strong>Corre en:</strong> {staticResult.runsOn}
+          </div>
+          {staticResult.doesNotRunOn && (
+            <div className="finding risk">
+              <strong>No corre en:</strong> {staticResult.doesNotRunOn}
+            </div>
+          )}
+          {staticResult.targetSdkNote && <div className="finding warning">{staticResult.targetSdkNote}</div>}
+          <div className="grid" style={{ marginTop: 12 }}>
+            <div className="stat">
+              <div className="value mono" style={{ fontSize: 13 }}>
+                {staticResult.osRange?.minAndroid || '—'}
+              </div>
+              <div className="label">Android mínimo</div>
+            </div>
+            <div className="stat">
+              <div className="value mono" style={{ fontSize: 13 }}>
+                {staticResult.osRange?.targetAndroid || '—'}
+              </div>
+              <div className="label">Android target</div>
+            </div>
+            <div className="stat">
+              <div className="value mono" style={{ fontSize: 13 }}>
+                {staticResult.architectures?.length
+                  ? staticResult.architectures.map((a: any) => a.abi).join(', ')
+                  : 'cualquiera (ART)'}
+              </div>
+              <div className="label">Arquitecturas de CPU</div>
+            </div>
+          </div>
+          {staticResult.architectures?.map((a: any) => (
+            <div key={a.abi} className="url-row">
+              <span className="mono">{a.abi}</span>
+              <span className="muted">{a.description}</span>
+            </div>
+          ))}
+          {staticResult.nativeCodeNote && <div className="finding warning">{staticResult.nativeCodeNote}</div>}
+          {staticResult.requiredFeatures?.length > 0 && (
+            <>
+              <h2 style={{ marginTop: 16 }}>Hardware obligatorio (excluye dispositivos sin esto)</h2>
+              {staticResult.requiredFeatures.map((f: any) => (
+                <div key={f.name} className="url-row">
+                  <span className="mono">{f.name}</span>
+                  <span className="badge risk">requerido</span>
+                </div>
+              ))}
+            </>
+          )}
+          {staticResult.optionalFeatures?.length > 0 && (
+            <>
+              <h2 style={{ marginTop: 16 }}>Hardware opcional (detectado en runtime)</h2>
+              {staticResult.optionalFeatures.map((f: any) => (
+                <div key={f.name} className="url-row">
+                  <span className="mono">{f.name}</span>
+                  <span className="badge ok">opcional</span>
+                </div>
+              ))}
+            </>
+          )}
+        </div>
+      )}
+
+      <h2>Compatibilidad real (Firebase Test Lab)</h2>
       <p className="muted">
         Instala y corre la app de verdad en dispositivos y versiones de Android reales en la nube
         de Google Firebase Test Lab. Necesita tu propia cuenta de Google Cloud autenticada
@@ -305,7 +421,7 @@ function RendimientoView({ status, result, running, duration, onDurationChange, 
   );
 }
 
-function FuncionalView({ status, result, running, flowYaml, onFlowYamlChange, onRun }: any) {
+function FuncionalView({ status, result, running, flowYaml, onFlowYamlChange, onRun, recording, onGrabar }: any) {
   return (
     <div>
       <p className="muted">
@@ -314,6 +430,78 @@ function FuncionalView({ status, result, running, flowYaml, onFlowYamlChange, on
       </p>
       <StatusBanner status={status} />
 
+      <h2>Grabar navegación en vivo</h2>
+      <p className="muted">
+        Instala y abre la app en tu emulador. Navegala vos a mano (registrarte, crear un producto,
+        comprar, lo que quieras) y cuando cierres sesión, el sistema corta solo y te dice qué
+        flujos de punta a punta encontró.
+      </p>
+      <button onClick={onGrabar} disabled={recording?.status === 'recording' || recording?.status === 'processing'} style={{ marginBottom: 16 }}>
+        {recording?.status === 'recording'
+          ? 'Grabando… navegá en el emulador y cerrá sesión para terminar'
+          : recording?.status === 'processing'
+            ? 'Clasificando flujos con Ollama…'
+            : recording?.status === 'error'
+              ? 'Se perdió la grabación — reintentar'
+              : 'Instalar y empezar a grabar'}
+      </button>
+      {recording?.status === 'error' && <div className="finding risk">{recording.error}</div>}
+      {recording?.fullYaml && (
+        <div style={{ marginBottom: 24 }}>
+          <h2>YAML completo de la sesión (garantizado, con todos los pasos y datos reales)</h2>
+          <pre className="mono" style={{ background: 'var(--card, #11151c)', border: '1px solid var(--border)', borderRadius: 8, padding: 12, whiteSpace: 'pre-wrap', fontSize: 13 }}>
+            {recording.fullYaml}
+          </pre>
+          <button className="secondary" onClick={() => onFlowYamlChange(recording.fullYaml)} style={{ marginTop: 4, marginBottom: 16 }}>
+            Usar este YAML abajo
+          </button>
+        </div>
+      )}
+      {recording?.flows && (
+        <div style={{ marginBottom: 24 }}>
+          <h2>Flujos identificados dentro de esa sesión</h2>
+          <p className="muted" style={{ fontSize: 13 }}>
+            Solo el primer flujo arranca la app desde cero. Los siguientes continúan desde donde
+            dejó el anterior (ya logueado) — para correrlos sueltos, primero llegá vos a mano a ese
+            punto, o mejor usá el YAML completo de arriba.
+          </p>
+          {recording.flows.map((f: any, i: number) => (
+            <div key={i} style={{ marginBottom: 16 }}>
+              <div className="url-row">
+                <span><strong>{f.nombre}</strong></span>
+                <span className="muted">{f.resumen}</span>
+              </div>
+              {f.yaml ? (
+                <>
+                  <pre
+                    className="mono"
+                    style={{
+                      background: 'var(--card, #11151c)',
+                      border: '1px solid var(--border)',
+                      borderRadius: 8,
+                      padding: 12,
+                      marginTop: 6,
+                      whiteSpace: 'pre-wrap',
+                      fontSize: 13,
+                    }}
+                  >
+                    {f.yaml}
+                  </pre>
+                  <button className="secondary" onClick={() => onFlowYamlChange(f.yaml)} style={{ marginTop: 4 }}>
+                    Usar este YAML abajo
+                  </button>
+                </>
+              ) : (
+                <div className="muted" style={{ fontSize: 13 }}>
+                  No se pudo aislar el YAML exacto de este flujo por separado — usá el YAML completo de arriba, que sí incluye estos pasos.
+                </div>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
+
+      <h2>Flujo manual (YAML)</h2>
       <textarea
         placeholder={'appId: com.tu.app\n---\n- launchApp\n- tapOn: "Buscar"\n- inputText: "zapatillas"'}
         value={flowYaml}
@@ -330,6 +518,12 @@ function FuncionalView({ status, result, running, flowYaml, onFlowYamlChange, on
           <div className={`finding ${result.passed ? 'ok' : 'risk'}`} style={{ borderLeftColor: result.passed ? 'var(--ok)' : 'var(--risk)' }}>
             {result.summary}
           </div>
+          {result.funcionalidad && (
+            <div className="url-row">
+              <span><strong>Funcionalidad (Ollama):</strong> {result.funcionalidad}</span>
+              <span className="muted">{result.resultado}</span>
+            </div>
+          )}
           <h2 style={{ marginTop: 16 }}>Pasos</h2>
           {result.steps.map((s: any, i: number) => (
             <div key={i} className="url-row">

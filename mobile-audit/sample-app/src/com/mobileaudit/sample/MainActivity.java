@@ -2,35 +2,227 @@ package com.mobileaudit.sample;
 
 import android.app.Activity;
 import android.os.Bundle;
+import android.text.InputType;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.Button;
+import android.widget.EditText;
+import android.widget.LinearLayout;
 import android.widget.TextView;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
 
 /**
- * App de ejemplo mínima para probar el pipeline de Mobile Audit (portabilidad,
- * conectividad y seguridad) sobre un APK real y compilado, sin depender de Gradle.
+ * App de ejemplo mínima (e-commerce chico, sin pasarela de pago real) para probar el pipeline
+ * de Mobile Audit sobre un APK real y compilado, sin depender de Gradle ni de layouts XML.
  *
- * Deliberadamente llama a un backend propio de pruebas que expone un endpoint
- * vulnerable a SQL injection, para validar que el módulo de seguridad lo detecta
- * a partir de la URL embebida en este código.
+ * Flujos de punta a punta pensados para grabar/clasificar con Maestro + Ollama:
+ * login, crear usuario, crear producto, comprar producto, cerrar sesión.
  */
 public class MainActivity extends Activity {
 
     // Endpoints propios de prueba (backend local deliberadamente vulnerable,
-    // ver backend/test-vulnerable-server.js). Al quedar como texto plano en el
-    // bytecode, el módulo de portabilidad/conectividad/seguridad los descubre
-    // sin necesidad de ejecutar la app.
+    // ver backend/test-vulnerable-server.js). Quedan como texto plano en el bytecode a
+    // propósito, para que el módulo de portabilidad/conectividad los descubra sin ejecutar la app.
     private static final String USERS_ENDPOINT = "http://localhost:4321/user?id=1";
     private static final String SEARCH_ENDPOINT = "http://localhost:4321/search?q=hola";
     private static final String ANALYTICS_ENDPOINT = "https://www.google-analytics.com/collect";
 
+    private static class Product {
+        String name;
+        String price;
+        Product(String name, String price) { this.name = name; this.price = price; }
+    }
+
+    // Estado en memoria (se pierde al matar el proceso; alcanza para probar flujos).
+    private final Map<String, String> users = new LinkedHashMap<>();
+    private final List<Product> products = new ArrayList<>();
+    private String loggedInUser = null;
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        TextView label = new TextView(this);
-        label.setText("Mobile Audit Sample App");
-        setContentView(label);
+        users.put("admin", "1234");
+        products.add(new Product("Zapatillas", "50"));
+        products.add(new Product("Remera", "20"));
+        showLogin();
         fetchUserData();
+    }
+
+    private LinearLayout newScreen() {
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        int pad = 48;
+        root.setPadding(pad, pad, pad, pad);
+        return root;
+    }
+
+    private EditText newField(LinearLayout root, String hint, boolean password) {
+        EditText field = new EditText(this);
+        field.setHint(hint);
+        if (password) field.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        root.addView(field, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        return field;
+    }
+
+    private Button newButton(LinearLayout root, String text, View.OnClickListener onClick) {
+        Button b = new Button(this);
+        b.setText(text);
+        b.setOnClickListener(onClick);
+        root.addView(b);
+        return b;
+    }
+
+    // --- Pantalla: login ---
+    private void showLogin() {
+        LinearLayout root = newScreen();
+        TextView title = new TextView(this);
+        title.setText("Mobile Audit Sample App");
+        root.addView(title);
+
+        final EditText username = newField(root, "Usuario", false);
+        final EditText password = newField(root, "Contraseña", true);
+        final TextView status = new TextView(this);
+        status.setText("");
+
+        newButton(root, "Ingresar", new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                String u = username.getText().toString();
+                String p = password.getText().toString();
+                if (p.equals(users.get(u))) {
+                    loggedInUser = u;
+                    showHome();
+                } else {
+                    status.setText("Usuario o contraseña incorrectos");
+                }
+            }
+        });
+        newButton(root, "Crear cuenta", new View.OnClickListener() {
+            @Override
+            public void onClick(View v) { showRegister(); }
+        });
+        root.addView(status);
+        setContentView(root);
+    }
+
+    // --- Pantalla: crear usuario ---
+    private void showRegister() {
+        LinearLayout root = newScreen();
+        TextView title = new TextView(this);
+        title.setText("Crear usuario");
+        root.addView(title);
+
+        final EditText username = newField(root, "Nuevo usuario", false);
+        final EditText password = newField(root, "Nueva contraseña", true);
+        final TextView status = new TextView(this);
+        status.setText("");
+
+        newButton(root, "Registrarse", new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                String u = username.getText().toString();
+                String p = password.getText().toString();
+                if (u.length() == 0 || p.length() == 0) {
+                    status.setText("Completá usuario y contraseña");
+                    return;
+                }
+                users.put(u, p);
+                loggedInUser = u;
+                showHome();
+            }
+        });
+        root.addView(status);
+        setContentView(root);
+    }
+
+    // --- Pantalla: home (lista de productos) ---
+    private void showHome() {
+        LinearLayout root = newScreen();
+        TextView title = new TextView(this);
+        title.setText("Bienvenido, " + loggedInUser);
+        root.addView(title);
+
+        newButton(root, "Cerrar sesión", new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                loggedInUser = null;
+                showLogin();
+            }
+        });
+        newButton(root, "Crear producto", new View.OnClickListener() {
+            @Override
+            public void onClick(View v) { showCreateProduct(); }
+        });
+
+        TextView productsLabel = new TextView(this);
+        productsLabel.setText("Productos");
+        root.addView(productsLabel);
+
+        for (final Product product : products) {
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            TextView label = new TextView(this);
+            label.setText(product.name + " - $" + product.price);
+            row.addView(label);
+            newButton(row, "Comprar", new View.OnClickListener() {
+                @Override
+                public void onClick(View v) { showPurchaseConfirmed(product); }
+            });
+            root.addView(row);
+        }
+        setContentView(root);
+    }
+
+    // --- Pantalla: crear producto ---
+    private void showCreateProduct() {
+        LinearLayout root = newScreen();
+        TextView title = new TextView(this);
+        title.setText("Crear producto");
+        root.addView(title);
+
+        final EditText name = newField(root, "Nombre del producto", false);
+        final EditText price = newField(root, "Precio", false);
+        final TextView status = new TextView(this);
+        status.setText("");
+
+        newButton(root, "Guardar", new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                String n = name.getText().toString();
+                String pr = price.getText().toString();
+                if (n.length() == 0 || pr.length() == 0) {
+                    status.setText("Completá nombre y precio");
+                    return;
+                }
+                products.add(new Product(n, pr));
+                showHome();
+            }
+        });
+        newButton(root, "Volver", new View.OnClickListener() {
+            @Override
+            public void onClick(View v) { showHome(); }
+        });
+        root.addView(status);
+        setContentView(root);
+    }
+
+    // --- Pantalla: compra confirmada (sin pasarela de pago) ---
+    private void showPurchaseConfirmed(Product product) {
+        LinearLayout root = newScreen();
+        TextView msg = new TextView(this);
+        msg.setText("Compra confirmada: " + product.name + " - $" + product.price);
+        root.addView(msg);
+        newButton(root, "Volver", new View.OnClickListener() {
+            @Override
+            public void onClick(View v) { showHome(); }
+        });
+        setContentView(root);
     }
 
     private void fetchUserData() {
