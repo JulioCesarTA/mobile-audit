@@ -1,228 +1,216 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
+import { exec } from 'child_process';
+import { promisify } from 'util';
+import * as fs from 'fs';
+import * as path from 'path';
+import * as os from 'os';
 import { ApkService } from '../apk/apk.service';
 
-// Tabla aproximada de versión de SDK -> nombre de Android y adopción relativa.
-// (valores orientativos, sirven para dar contexto, no para precisión estadística exacta)
-const SDK_TABLE: Record<number, string> = {
-  21: 'Android 5.0 (Lollipop)',
-  22: 'Android 5.1 (Lollipop)',
-  23: 'Android 6.0 (Marshmallow)',
-  24: 'Android 7.0 (Nougat)',
-  25: 'Android 7.1 (Nougat)',
-  26: 'Android 8.0 (Oreo)',
-  27: 'Android 8.1 (Oreo)',
-  28: 'Android 9 (Pie)',
-  29: 'Android 10',
-  30: 'Android 11',
-  31: 'Android 12',
-  32: 'Android 12L',
-  33: 'Android 13',
-  34: 'Android 14',
-  35: 'Android 15',
-};
+const execAsync = promisify(exec);
 
-const COMMON_ARCHS = ['armeabi-v7a', 'arm64-v8a', 'x86', 'x86_64'];
-
-// Contexto cualitativo de cuán vigente está cada versión de Android hoy (no son cifras oficiales de
-// Google, que dejó de publicar el dashboard de distribución; es una categorización orientativa por
-// antigüedad para saber si vale la pena seguir soportando esa versión mínima).
-function adoptionHint(api: number, currentMax: number): string {
-  const gap = currentMax - api;
-  if (gap <= 3) return 'ampliamente usada hoy';
-  if (gap <= 6) return 'todavía común, sobre todo en gama media/baja';
-  if (gap <= 10) return 'en fuerte declive, minoría de dispositivos activos';
-  return 'prácticamente extinta entre dispositivos activos';
+export interface DeviceSpec {
+  model: string;
+  version: string;
 }
 
-interface Finding {
-  level: 'info' | 'warning' | 'risk';
-  area: string;
-  message: string;
-}
-
-interface OsMatrixRow {
-  api: number;
-  name: string;
-  installable: boolean;
-  testedByTargetSdk: boolean;
-  adoption: string;
-  note: string;
-}
-
+/**
+ * Portabilidad medida con Firebase Test Lab: en vez de inferir compatibilidad leyendo el
+ * manifest (min/targetSdk), esto instala y corre la app de verdad en dispositivos y versiones
+ * de Android REALES en la nube de Google, y reporta si efectivamente arrancó en cada uno.
+ *
+ * Requiere que la máquina donde corre este backend tenga:
+ *   1. `gcloud` CLI instalado.
+ *   2. Autenticado con una cuenta de Google Cloud propia: `gcloud auth login`.
+ *   3. Un proyecto con Firebase/Test Lab habilitado: `gcloud config set project TU_PROYECTO`.
+ * El plan gratuito Spark alcanza para probar, con una cuota diaria limitada de minutos de test.
+ */
 @Injectable()
 export class PortabilityService {
+  private readonly logger = new Logger(PortabilityService.name);
+  private gcloudPathCache: string | null = null;
+
   constructor(private readonly apkService: ApkService) {}
 
-  analyze(apkId: string) {
-    const apk = this.apkService.get(apkId);
-    const manifest = apk.manifest || {};
-    const findings: Finding[] = [];
-
-    const minSdk = Number(manifest?.usesSdk?.minSdkVersion ?? manifest?.minSdkVersion ?? NaN);
-    const targetSdk = Number(manifest?.usesSdk?.targetSdkVersion ?? manifest?.targetSdkVersion ?? NaN);
-
-    if (!isNaN(minSdk)) {
-      findings.push({
-        level: minSdk <= 21 ? 'warning' : 'info',
-        area: 'Compatibilidad de versión Android',
-        message: `minSdkVersion=${minSdk} (${SDK_TABLE[minSdk] || 'versión no catalogada'}). ${
-          minSdk <= 21
-            ? 'Soporta dispositivos muy viejos: buena cobertura pero probablemente sin parches de seguridad del SO.'
-            : 'Rango de compatibilidad razonable.'
-        }`,
-      });
-    } else {
-      findings.push({ level: 'warning', area: 'Compatibilidad de versión Android', message: 'No se pudo determinar minSdkVersion desde el manifest.' });
-    }
-
-    if (!isNaN(targetSdk)) {
-      const currentMax = Math.max(...Object.keys(SDK_TABLE).map(Number));
-      findings.push({
-        level: targetSdk < currentMax - 3 ? 'risk' : 'info',
-        area: 'targetSdkVersion',
-        message: `targetSdkVersion=${targetSdk} (${SDK_TABLE[targetSdk] || 'no catalogada'}). ${
-          targetSdk < currentMax - 3
-            ? 'Muy desactualizado respecto al último Android: Google Play puede rechazar o limitar la publicación, y la app pierde protecciones de seguridad modernas del sistema.'
-            : 'Apunta a una versión reciente de Android.'
-        }`,
-      });
-    }
-
-    // Arquitecturas nativas
-    const archs = apk.architectures || [];
-    if (archs.length === 0) {
-      findings.push({
-        level: 'info',
-        area: 'Arquitecturas nativas',
-        message: 'La app no incluye librerías nativas (.so): es 100% Java/Kotlin/bytecode, por lo tanto corre igual en cualquier arquitectura de CPU sin recompilar.',
-      });
-    } else {
-      const missing = COMMON_ARCHS.filter((a) => !archs.includes(a));
-      findings.push({
-        level: missing.includes('arm64-v8a') ? 'risk' : missing.length > 0 ? 'warning' : 'info',
-        area: 'Arquitecturas nativas',
-        message: `Arquitecturas incluidas: ${archs.join(', ')}. ${
-          missing.length > 0
-            ? `Faltan: ${missing.join(', ')}. Los dispositivos con esas arquitecturas no podrán instalar o correr correctamente los componentes nativos.`
-            : 'Cubre todas las arquitecturas comunes de dispositivos Android actuales.'
-        }`,
-      });
-    }
-
-    // Features de hardware requeridas (afecta qué dispositivos pueden ni siquiera instalar la app)
-    const usesFeatures: any[] = manifest.usesFeatures || manifest.uses_feature || [];
-    if (Array.isArray(usesFeatures) && usesFeatures.length > 0) {
-      for (const feat of usesFeatures) {
-        const name = typeof feat === 'string' ? feat : feat?.name;
-        const required = typeof feat === 'object' ? feat?.required !== false : true;
-        if (!name) continue;
-        if (/bluetooth|wifi|camera|nfc|telephony|sensor/i.test(name)) {
-          findings.push({
-            level: required ? 'warning' : 'info',
-            area: 'Requisitos de hardware',
-            message: `Declara <uses-feature android:name="${name}" required="${required}">. ${
-              required
-                ? 'Al ser obligatoria, Google Play (y el propio Android) impiden instalar la app en dispositivos sin ese hardware, reduciendo portabilidad.'
-                : 'Es opcional: la app se adapta a dispositivos sin ese hardware, buena práctica de portabilidad.'
-            }`,
-          });
-        }
+  private async resolveGcloud(): Promise<string | null> {
+    if (this.gcloudPathCache) return this.gcloudPathCache;
+    const candidates = [
+      process.env.GCLOUD_PATH,
+      'gcloud',
+      path.join(os.homedir(), 'AppData', 'Local', 'Google', 'Cloud SDK', 'google-cloud-sdk', 'bin', 'gcloud.cmd'),
+      '/usr/lib/google-cloud-sdk/bin/gcloud',
+    ].filter(Boolean) as string[];
+    for (const candidate of candidates) {
+      try {
+        await execAsync(`"${candidate}" --version`);
+        this.gcloudPathCache = candidate;
+        return candidate;
+      } catch {
+        // siguiente candidato
       }
     }
+    return null;
+  }
 
-    // Permisos relacionados a conectividad (cruce con el módulo de Conectividad)
-    const permissions: string[] = (manifest.usesPermissions || manifest.uses_permission || []).map((p: any) =>
-      typeof p === 'string' ? p : p?.name,
-    ).filter(Boolean);
+  async status() {
+    const gcloud = await this.resolveGcloud();
+    if (!gcloud) {
+      return {
+        available: false,
+        message: 'gcloud CLI no está instalado. Instalalo desde https://cloud.google.com/sdk/docs/install.',
+      };
+    }
+    try {
+      const { stdout: project } = await execAsync(`"${gcloud}" config get-value project`);
+      const clean = project.trim();
+      if (!clean || clean.includes('unset')) {
+        return {
+          available: false,
+          message: 'gcloud está instalado pero no tenés proyecto configurado. Corré: gcloud auth login && gcloud config set project TU_PROYECTO',
+        };
+      }
+      const { stdout: accounts } = await execAsync(`"${gcloud}" auth list --format=json`);
+      const parsed = JSON.parse(accounts || '[]');
+      if (!parsed.length) {
+        return { available: false, message: 'gcloud no tiene ninguna cuenta autenticada. Corré: gcloud auth login' };
+      }
+      return { available: true, project: clean, account: parsed[0]?.account };
+    } catch (err: any) {
+      return { available: false, message: err.message };
+    }
+  }
 
-    const connectivityPerms = permissions.filter((p) =>
-      /BLUETOOTH|WIFI|NETWORK|INTERNET|NFC|DATA/i.test(p),
-    );
-    findings.push({
-      level: 'info',
-      area: 'Permisos de conectividad declarados',
-      message: connectivityPerms.length
-        ? `La app declara: ${connectivityPerms.join(', ')}.`
-        : 'La app no declara permisos explícitos de red/Bluetooth (puede que solo use INTERNET implícito o no tenga conectividad).',
-    });
-
-    // Tamaño del APK
-    const sizeMb = apk.sizeBytes / (1024 * 1024);
-    findings.push({
-      level: sizeMb > 150 ? 'warning' : 'info',
-      area: 'Tamaño del APK',
-      message: `${sizeMb.toFixed(1)} MB. ${
-        sizeMb > 150
-          ? 'APKs muy grandes fallan la instalación en dispositivos con poco almacenamiento libre o en redes móviles lentas/limitadas.'
-          : 'Tamaño razonable para instalar en la mayoría de dispositivos y redes.'
-      }`,
-    });
-
-    const riskCount = findings.filter((f) => f.level === 'risk').length;
-    const warningCount = findings.filter((f) => f.level === 'warning').length;
-    const score = Math.max(0, 100 - riskCount * 25 - warningCount * 10);
-
-    const osMatrix = this.buildOsMatrix(minSdk, targetSdk);
-
-    return {
-      apkId,
-      package: manifest.package,
-      versionName: manifest.versionName,
-      score,
-      summary: `${riskCount} riesgo(s) de portabilidad, ${warningCount} advertencia(s).`,
-      findings,
-      osMatrix,
-      architectureMatrix: this.buildArchitectureMatrix(archs),
-    };
+  /** Catálogo real de dispositivos/versiones de Android que ofrece Firebase Test Lab. */
+  async listDeviceCatalog() {
+    const st = await this.status();
+    if (!st.available) return st;
+    const gcloud = await this.resolveGcloud();
+    try {
+      const { stdout } = await execAsync(`"${gcloud}" firebase test android models list --format=json`, {
+        maxBuffer: 1024 * 1024 * 10,
+      });
+      const models = JSON.parse(stdout);
+      return {
+        available: true,
+        models: models.map((m: any) => ({
+          id: m.id,
+          name: m.name,
+          form: m.form,
+          supportedVersionIds: m.supportedVersionIds,
+        })),
+      };
+    } catch (err: any) {
+      return { available: true, error: err.message };
+    }
   }
 
   /**
-   * Compatibilidad real contra CADA versión de Android conocida, no solo min/target.
-   * "Instalable" depende únicamente de minSdkVersion (así decide PackageManager si deja instalar).
-   * "Probada por el desarrollador" depende de targetSdkVersion: por debajo de ese número, Android
-   * aplica modo de compatibilidad; por encima, el sistema aplica sus comportamientos más nuevos
-   * igual, pero el desarrollador nunca los probó explícitamente.
+   * Si no se especifica una lista de dispositivos, arma un default razonable: hasta 4
+   * combinaciones modelo+versión virtuales que cubren el rango de versiones de Android
+   * disponible hoy en el catálogo (la más vieja, la más nueva, y dos intermedias).
    */
-  private buildOsMatrix(minSdk: number, targetSdk: number): OsMatrixRow[] {
-    const apis = Object.keys(SDK_TABLE).map(Number).sort((a, b) => a - b);
-    const currentMax = Math.max(...apis);
-    return apis.map((api) => {
-      const installable = !isNaN(minSdk) ? api >= minSdk : true;
-      const testedByTargetSdk = !isNaN(targetSdk) ? api <= targetSdk : false;
-      let note: string;
-      if (!installable) {
-        note = 'No instalable: el sistema operativo rechaza la app por quedar por debajo de minSdkVersion.';
-      } else if (testedByTargetSdk) {
-        note = 'Instalable y dentro del rango que el desarrollador declaró soportar.';
-      } else {
-        note =
-          'Instalable, pero el desarrollador no la testeó contra este Android: el sistema aplica sus restricciones más nuevas igual (permisos en runtime, límites de background, etc.) sin que la app las haya validado.';
-      }
-      return {
-        api,
-        name: SDK_TABLE[api],
-        installable,
-        testedByTargetSdk,
-        adoption: adoptionHint(api, currentMax),
-        note,
-      };
-    });
+  private async pickDefaultDevices(): Promise<DeviceSpec[]> {
+    const catalog: any = await this.listDeviceCatalog();
+    if (!catalog.available || !catalog.models?.length) {
+      // Fallback fijo si no se pudo consultar el catálogo (igual gcloud va a validar en la corrida real).
+      return [
+        { model: 'Pixel2', version: '28' },
+        { model: 'Pixel2', version: '30' },
+        { model: 'Pixel6', version: '33' },
+      ];
+    }
+    const virtual = catalog.models.filter((m: any) => m.form === 'VIRTUAL' && m.supportedVersionIds?.length);
+    const allVersions = Array.from(new Set(virtual.flatMap((m: any) => m.supportedVersionIds.map(Number)))).sort(
+      (a: any, b: any) => a - b,
+    ) as number[];
+    if (!allVersions.length) return [];
+
+    const pick = (v: number) =>
+      virtual.find((m: any) => m.supportedVersionIds.includes(String(v)));
+
+    const targets = [
+      allVersions[0],
+      allVersions[Math.floor(allVersions.length * 0.33)],
+      allVersions[Math.floor(allVersions.length * 0.66)],
+      allVersions[allVersions.length - 1],
+    ];
+
+    const devices: DeviceSpec[] = [];
+    const seen = new Set<string>();
+    for (const v of targets) {
+      const model = pick(v);
+      if (!model) continue;
+      const key = `${model.id}-${v}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      devices.push({ model: model.id, version: String(v) });
+    }
+    return devices;
   }
 
-  private buildArchitectureMatrix(archs: string[]) {
-    const profiles = [
-      { arch: 'armeabi-v7a', device: 'Gama baja/media, dispositivos de 32 bits (2012-2018 aprox.)' },
-      { arch: 'arm64-v8a', device: 'La inmensa mayoría de celulares actuales' },
-      { arch: 'x86', device: 'Emuladores viejos, algunos tablets Intel' },
-      { arch: 'x86_64', device: 'Chromebooks y emuladores modernos' },
-    ];
-    if (archs.length === 0) {
-      return profiles.map((p) => ({ ...p, supported: true, note: 'Sin código nativo: corre igual en todos.' }));
+  async analyzeFromApk(apkId: string, devices?: DeviceSpec[]) {
+    const apk = this.apkService.get(apkId);
+    return this.analyze(apk.filePath, devices, apk.manifest?.package);
+  }
+
+  async analyze(apkPath: string, devices?: DeviceSpec[], packageName?: string) {
+    const st = await this.status();
+    if (!st.available) return st;
+    const gcloud = await this.resolveGcloud();
+
+    const targetDevices = devices?.length ? devices : await this.pickDefaultDevices();
+    if (!targetDevices.length) {
+      return { available: true, error: 'No se pudo armar una lista de dispositivos para probar (catálogo vacío o inaccesible).' };
     }
-    return profiles.map((p) => ({
-      ...p,
-      supported: archs.includes(p.arch),
-      note: archs.includes(p.arch) ? 'Incluida en el APK.' : 'No incluida: la app no corre (o Play Store no la ofrece) en este perfil.',
-    }));
+
+    const deviceFlags = targetDevices
+      .map((d) => `--device model=${d.model},version=${d.version},locale=en,orientation=portrait`)
+      .join(' ');
+    const cmd = `"${gcloud}" firebase test android run --type=robo --app="${apkPath}" ${deviceFlags} --timeout 5m --format=json`;
+
+    this.logger.log(`Corriendo Firebase Test Lab: ${targetDevices.map((d) => `${d.model}@${d.version}`).join(', ')}`);
+
+    try {
+      const { stdout } = await execAsync(cmd, { maxBuffer: 1024 * 1024 * 20, timeout: 15 * 60 * 1000 });
+      const raw = JSON.parse(stdout);
+      return this.buildCompatibilityReport(packageName, targetDevices, raw);
+    } catch (err: any) {
+      // gcloud a veces manda el JSON útil igual habiendo terminado con exit code != 0
+      // (por ejemplo cuando algún dispositivo del lote falla el robo test).
+      const stdout = err.stdout as string | undefined;
+      if (stdout) {
+        try {
+          const raw = JSON.parse(stdout);
+          return this.buildCompatibilityReport(packageName, targetDevices, raw);
+        } catch {
+          // sigue al error genérico
+        }
+      }
+      return { available: true, error: `Fallo la corrida en Firebase Test Lab: ${err.message}`, command: cmd };
+    }
+  }
+
+  private buildCompatibilityReport(packageName: string | undefined, requested: DeviceSpec[], raw: any) {
+    const results = Array.isArray(raw) ? raw : raw?.testResults || raw?.matrices || [raw];
+    const matrix = results.map((r: any) => {
+      const axis = r.axis_value || r.axisValue || {};
+      const outcome = r.outcome || r.testExecutions?.[0]?.testStatus || 'DESCONOCIDO';
+      return {
+        model: axis.model_id || axis.model || 'desconocido',
+        version: axis.version_id || axis.version || 'desconocido',
+        outcome,
+        passed: /pass/i.test(String(outcome)),
+        webViewerUrl: r.web_viewer_url || r.webViewerUrl || null,
+      };
+    });
+
+    const passedCount = matrix.filter((m: any) => m.passed).length;
+    return {
+      available: true,
+      packageName,
+      requestedDevices: requested,
+      matrix,
+      summary: `${passedCount}/${matrix.length} combinaciones dispositivo+versión pasaron el test.`,
+      score: matrix.length ? Math.round((passedCount / matrix.length) * 100) : 0,
+    };
   }
 }

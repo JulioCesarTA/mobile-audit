@@ -1,4 +1,4 @@
-import { Controller, Get, Param, Post, Query } from '@nestjs/common';
+import { Controller, Get, Param, Query } from '@nestjs/common';
 import { PerformanceService } from './performance.service';
 
 @Controller('performance')
@@ -11,17 +11,12 @@ export class PerformanceController {
   }
 
   @Get('apk/:apkId')
-  measureFromApk(@Param('apkId') apkId: string) {
-    return this.service.measureFromApk(apkId);
+  measureFromApk(@Param('apkId') apkId: string, @Query('duration') duration?: string) {
+    return this.service.measureFromApk(apkId, duration ? Number(duration) : undefined);
   }
 
   @Get('package/:packageName')
-  measure(@Param('packageName') packageName: string) {
-    return this.service.measure(packageName);
-  }
-
-  @Post('battery-delta/:packageName')
-  batteryDelta(@Param('packageName') packageName: string, @Query('duration') duration?: string) {
-    return this.service.measureBatteryDelta(packageName, duration ? Number(duration) : undefined);
+  measure(@Param('packageName') packageName: string, @Query('duration') duration?: string) {
+    return this.service.measure(packageName, duration ? Number(duration) : undefined);
   }
 }

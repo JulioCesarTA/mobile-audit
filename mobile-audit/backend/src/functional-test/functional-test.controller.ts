@@ -1,4 +1,4 @@
-import { Controller, Get, NotFoundException, Param, Post, Query, Res } from '@nestjs/common';
+import { Controller, Get, NotFoundException, Param, Post, Body, Res } from '@nestjs/common';
 import type { Response } from 'express';
 import { FunctionalTestService } from './functional-test.service';
 
@@ -6,9 +6,14 @@ import { FunctionalTestService } from './functional-test.service';
 export class FunctionalTestController {
   constructor(private readonly service: FunctionalTestService) {}
 
+  @Get('status')
+  status() {
+    return this.service.status();
+  }
+
   @Post('apk/:apkId')
-  run(@Param('apkId') apkId: string, @Query('wait') wait?: string) {
-    return this.service.runSmokeTest(apkId, wait ? Number(wait) : undefined);
+  run(@Param('apkId') apkId: string, @Body() body: { flowYaml?: string }) {
+    return this.service.runSmokeTest(apkId, body?.flowYaml);
   }
 
   @Get('screenshot/:filename')

@@ -15,80 +15,20 @@ export async function uploadApk(file: File) {
   return handle(res);
 }
 
-export async function getPortability(apkId: string) {
-  const res = await fetch(`${API_BASE}/portability/${apkId}`);
+// --- Portabilidad (Firebase Test Lab) ---
+
+export async function getPortabilityStatus() {
+  const res = await fetch(`${API_BASE}/portability/status`);
   return handle(res);
 }
 
-export async function getConnectivityForApk(apkId: string) {
-  const res = await fetch(`${API_BASE}/connectivity/apk/${apkId}`);
+export async function getPortabilityDevices() {
+  const res = await fetch(`${API_BASE}/portability/devices`);
   return handle(res);
 }
 
-export async function getSecurityForApk(apkId: string) {
-  const res = await fetch(`${API_BASE}/security/apk/${apkId}`);
-  return handle(res);
-}
-
-export async function scanUrlsSecurity(urls: string[]) {
-  const res = await fetch(`${API_BASE}/security/scan`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ urls }),
-  });
-  return handle(res);
-}
-
-export async function scanUrlsConnectivity(urls: string[]) {
-  const res = await fetch(`${API_BASE}/connectivity/scan`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ urls }),
-  });
-  return handle(res);
-}
-
-export async function getDeviceStatus() {
-  const res = await fetch(`${API_BASE}/connectivity/device`);
-  return handle(res);
-}
-
-export async function getMobsfStatus() {
-  const res = await fetch(`${API_BASE}/mobsf/status`);
-  return handle(res);
-}
-
-export async function scanMobsf(apkId: string) {
-  const res = await fetch(`${API_BASE}/mobsf/scan/${apkId}`, { method: 'POST' });
-  return handle(res);
-}
-
-export async function getFridaStatus() {
-  const res = await fetch(`${API_BASE}/frida/status`);
-  return handle(res);
-}
-
-export async function runFridaBypass(packageName: string, durationSeconds = 20) {
-  const res = await fetch(`${API_BASE}/frida/ssl-bypass`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ packageName, durationSeconds }),
-  });
-  return handle(res);
-}
-
-export async function getFtlStatus() {
-  const res = await fetch(`${API_BASE}/firebase-test-lab/status`);
-  return handle(res);
-}
-
-export async function getFtlDevices() {
-  const res = await fetch(`${API_BASE}/firebase-test-lab/devices`);
-  return handle(res);
-}
-
-export async function runFtlTest(apkId: string, devices: { model: string; version: string }[]) {
-  const res = await fetch(`${API_BASE}/firebase-test-lab/run/${apkId}`, {
+export async function runPortabilityTest(apkId: string, devices?: { model: string; version: string }[]) {
+  const res = await fetch(`${API_BASE}/portability/apk/${apkId}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ devices }),
@@ -96,21 +36,30 @@ export async function runFtlTest(apkId: string, devices: { model: string; versio
   return handle(res);
 }
 
-export async function getPerformance(apkId: string) {
-  const res = await fetch(`${API_BASE}/performance/apk/${apkId}`);
+// --- Rendimiento (Perfetto) ---
+
+export async function getPerformanceStatus() {
+  const res = await fetch(`${API_BASE}/performance/status`);
   return handle(res);
 }
 
-export async function runLoadTest(apkId: string, connections = 20, duration = 10) {
-  const res = await fetch(`${API_BASE}/load-test/apk/${apkId}`, {
+export async function runPerformanceTest(apkId: string, durationSeconds = 10) {
+  const res = await fetch(`${API_BASE}/performance/apk/${apkId}?duration=${durationSeconds}`);
+  return handle(res);
+}
+
+// --- Funcional (Maestro) ---
+
+export async function getFunctionalStatus() {
+  const res = await fetch(`${API_BASE}/functional-test/status`);
+  return handle(res);
+}
+
+export async function runFunctionalTest(apkId: string, flowYaml?: string) {
+  const res = await fetch(`${API_BASE}/functional-test/apk/${apkId}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ connections, duration }),
+    body: JSON.stringify({ flowYaml }),
   });
-  return handle(res);
-}
-
-export async function runFunctionalTest(apkId: string, wait = 6) {
-  const res = await fetch(`${API_BASE}/functional-test/apk/${apkId}?wait=${wait}`, { method: 'POST' });
   return handle(res);
 }

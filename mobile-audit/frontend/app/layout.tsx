@@ -2,8 +2,8 @@ import './globals.css';
 import type { ReactNode } from 'react';
 
 export const metadata = {
-  title: 'Mobile Audit — Portabilidad, Conectividad y Seguridad',
-  description: 'Analiza APKs: portabilidad, conectividad (WiFi/Bluetooth/datos) y vulnerabilidades (SQLi, XSS, headers).',
+  title: 'Mobile Audit — Firebase Test Lab, Perfetto y Maestro',
+  description: 'Analiza APKs: portabilidad (Firebase Test Lab), rendimiento (Perfetto) y funcionalidad (Maestro).',
 };
 
 export default function RootLayout({ children }: { children: ReactNode }) {

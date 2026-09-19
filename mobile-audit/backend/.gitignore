@@ -2,5 +2,14 @@ node_modules/
 dist/
 uploads/*.apk
 uploads/screenshots/*.png
+uploads/traces/*.pftrace
+uploads/flows/*.yaml
 *.log
 .env
+
+# Binarios pesados de terceros: no se versionan, cada uno tiene su propio README con instrucciones
+# de descarga (tools/maestro/README.md, tools/perfetto/README.md).
+tools/maestro/*
+!tools/maestro/README.md
+tools/perfetto/*
+!tools/perfetto/README.md
