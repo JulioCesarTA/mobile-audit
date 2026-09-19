@@ -13,6 +13,11 @@ import {
   runFunctionalTest,
   startRecording,
   getRecording,
+  stopRecording,
+  getDeviceFarmStatus,
+  runDeviceFarm,
+  getDeviceFarmRun,
+  getDeviceFarmRunDevices,
 } from '@/lib/api';
 
 type Tab = 'portabilidad' | 'rendimiento' | 'funcional';
@@ -41,10 +46,14 @@ export default function Home() {
   const [flowYaml, setFlowYaml] = useState('');
   const [recording, setRecording] = useState<any>(null);
 
+  const [deviceFarmStatus, setDeviceFarmStatus] = useState<any>(null);
+  const [deviceFarmRun, setDeviceFarmRun] = useState<any>(null);
+
   useEffect(() => {
     getPortabilityStatus().then(setPortabilidadStatus).catch(() => {});
     getPerformanceStatus().then(setRendimientoStatus).catch(() => {});
     getFunctionalStatus().then(setFuncionalStatus).catch(() => {});
+    getDeviceFarmStatus().then(setDeviceFarmStatus).catch(() => {});
   }, []);
 
   async function handleUpload(e: React.ChangeEvent<HTMLInputElement>) {
@@ -61,10 +70,10 @@ export default function Home() {
       const result = await uploadApk(file);
       setApk(result);
       getPortabilityStatic(result.id).then(setPortabilidadStatic).catch(() => {});
-      if (funcionalStatus?.available) {
-        setTab('funcional');
-        runFuncional(result.id);
-      }
+      // Ya no se dispara sola la prueba funcional al subir el APK: si esto corre mientras hay una
+      // grabación en vivo activa (o justo antes), reinstala y relanza la app a mitad de la
+      // navegación real del usuario, reseteándola y arruinando lo que se estaba grabando.
+      // Ahora "Correr prueba funcional" y "Instalar y empezar a grabar" son 100% manuales.
     } catch (err: any) {
       setError(err.message || 'Error al subir el APK. ¿Está el backend corriendo en el puerto 3001?');
     } finally {
@@ -128,6 +137,15 @@ export default function Home() {
     }
   }
 
+  async function cortarGrabacion() {
+    if (!recording?.recordingId) return;
+    try {
+      await stopRecording(recording.recordingId);
+    } catch (err: any) {
+      setError(err.message);
+    }
+  }
+
   useEffect(() => {
     if (!recording || recording.status === 'done') return;
     const timer = setInterval(async () => {
@@ -143,6 +161,33 @@ export default function Home() {
     }, 2000);
     return () => clearInterval(timer);
   }, [recording]);
+
+  async function correrEnAws() {
+    if (!apk || !flowYaml.trim()) return;
+    setError(null);
+    try {
+      const started = await runDeviceFarm(apk.id, flowYaml);
+      if (!started.available) { setError(started.message); return; }
+      setDeviceFarmRun({ status: 'SCHEDULING', runArn: started.runArn, consoleUrl: started.consoleUrl });
+    } catch (err: any) {
+      setError(err.message);
+    }
+  }
+
+  useEffect(() => {
+    if (!deviceFarmRun || deviceFarmRun.status === 'COMPLETED') return;
+    const timer = setInterval(async () => {
+      const r = await getDeviceFarmRun(deviceFarmRun.runArn).catch(() => null);
+      if (!r || !r.available) return;
+      if (r.status === 'COMPLETED') {
+        const withDevices = await getDeviceFarmRunDevices(deviceFarmRun.runArn).catch(() => null);
+        setDeviceFarmRun({ ...deviceFarmRun, ...r, devices: withDevices?.devices });
+      } else {
+        setDeviceFarmRun({ ...deviceFarmRun, ...r });
+      }
+    }, 10000);
+    return () => clearInterval(timer);
+  }, [deviceFarmRun]);
 
   return (
     <div className="container">
@@ -222,6 +267,10 @@ export default function Home() {
               onRun={() => runFuncional()}
               recording={recording}
               onGrabar={grabarNavegacion}
+              onCortar={cortarGrabacion}
+              deviceFarmStatus={deviceFarmStatus}
+              deviceFarmRun={deviceFarmRun}
+              onCorrerEnAws={correrEnAws}
             />
           )}
         </div>
@@ -421,7 +470,53 @@ function RendimientoView({ status, result, running, duration, onDurationChange, 
   );
 }
 
-function FuncionalView({ status, result, running, flowYaml, onFlowYamlChange, onRun, recording, onGrabar }: any) {
+function LiveScreen() {
+  const [tick, setTick] = useState(0);
+  const [visible, setVisible] = useState(false);
+
+  useEffect(() => {
+    if (!visible) return;
+    const timer = setInterval(() => setTick((t) => t + 1), 1200);
+    return () => clearInterval(timer);
+  }, [visible]);
+
+  const base = process.env.NEXT_PUBLIC_API_BASE || 'http://localhost:3001';
+  return (
+    <div style={{ marginBottom: 16 }}>
+      <button className="secondary" onClick={() => setVisible((v) => !v)}>
+        {visible ? 'Ocultar pantalla en vivo' : 'Ver pantalla en vivo del dispositivo'}
+      </button>
+      {visible && (
+        <div style={{ marginTop: 8 }}>
+          <img
+            src={`${base}/functional-test/live-screenshot?t=${tick}`}
+            style={{ maxWidth: 260, borderRadius: 8, border: '1px solid var(--border)', display: 'block' }}
+            alt="Pantalla en vivo del dispositivo"
+          />
+          <p className="muted" style={{ fontSize: 12 }}>
+            Se refresca cada ~1.2s (una captura nueva cada vez, no es video de verdad, pero alcanza
+            para seguir la navegación).
+          </p>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function FuncionalView({
+  status,
+  result,
+  running,
+  flowYaml,
+  onFlowYamlChange,
+  onRun,
+  recording,
+  onGrabar,
+  onCortar,
+  deviceFarmStatus,
+  deviceFarmRun,
+  onCorrerEnAws,
+}: any) {
   return (
     <div>
       <p className="muted">
@@ -431,20 +526,28 @@ function FuncionalView({ status, result, running, flowYaml, onFlowYamlChange, on
       <StatusBanner status={status} />
 
       <h2>Grabar navegación en vivo</h2>
+      <LiveScreen />
       <p className="muted">
         Instala y abre la app en tu emulador. Navegala vos a mano (registrarte, crear un producto,
         comprar, lo que quieras) y cuando cierres sesión, el sistema corta solo y te dice qué
         flujos de punta a punta encontró.
       </p>
-      <button onClick={onGrabar} disabled={recording?.status === 'recording' || recording?.status === 'processing'} style={{ marginBottom: 16 }}>
-        {recording?.status === 'recording'
-          ? 'Grabando… navegá en el emulador y cerrá sesión para terminar'
-          : recording?.status === 'processing'
-            ? 'Clasificando flujos con Ollama…'
-            : recording?.status === 'error'
-              ? 'Se perdió la grabación — reintentar'
-              : 'Instalar y empezar a grabar'}
-      </button>
+      <div style={{ display: 'flex', gap: 8, marginBottom: 16 }}>
+        <button onClick={onGrabar} disabled={recording?.status === 'recording' || recording?.status === 'processing'}>
+          {recording?.status === 'recording'
+            ? 'Grabando… navegá en el emulador'
+            : recording?.status === 'processing'
+              ? 'Clasificando flujos con Ollama…'
+              : recording?.status === 'error'
+                ? 'Se perdió la grabación — reintentar'
+                : 'Instalar y empezar a grabar'}
+        </button>
+        {recording?.status === 'recording' && (
+          <button className="secondary" onClick={onCortar}>
+            Ya terminé — cortar grabación ahora
+          </button>
+        )}
+      </div>
       {recording?.status === 'error' && <div className="finding risk">{recording.error}</div>}
       {recording?.fullYaml && (
         <div style={{ marginBottom: 24 }}>
@@ -541,6 +644,55 @@ function FuncionalView({ status, result, running, flowYaml, onFlowYamlChange, on
               />
             </>
           )}
+        </div>
+      )}
+
+      <h2 style={{ marginTop: 32 }}>Correr en AWS Device Farm (4 dispositivos reales)</h2>
+      <p className="muted">
+        Corre el mismo YAML de arriba contra 4 teléfonos reales distintos en la nube de AWS
+        (Pixel 11 Pro XL, Pixel 10, Pixel 6 Pro y Pixel 8a), y trae la captura final de cada uno.
+      </p>
+      <StatusBanner status={deviceFarmStatus} />
+      {deviceFarmStatus?.available && (
+        <button onClick={onCorrerEnAws} disabled={!flowYaml.trim() || (deviceFarmRun && deviceFarmRun.status !== 'COMPLETED')} style={{ marginBottom: 16 }}>
+          {deviceFarmRun && deviceFarmRun.status !== 'COMPLETED'
+            ? `Corriendo en AWS… (${deviceFarmRun.status || 'agendando'})`
+            : 'Correr este YAML en 4 dispositivos de AWS'}
+        </button>
+      )}
+      {!flowYaml.trim() && deviceFarmStatus?.available && (
+        <p className="muted" style={{ fontSize: 13 }}>
+          Pegá o generá un YAML arriba primero (con el grabador o "Usar este YAML abajo").
+        </p>
+      )}
+      {deviceFarmRun?.consoleUrl && (
+        <p className="muted" style={{ fontSize: 13 }}>
+          <a href={deviceFarmRun.consoleUrl} target="_blank" rel="noreferrer">Ver en la consola de AWS →</a>
+        </p>
+      )}
+      {deviceFarmRun?.status === 'COMPLETED' && deviceFarmRun.devices && (
+        <div className="grid" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))' }}>
+          {deviceFarmRun.devices.map((d: any, i: number) => (
+            <div key={i} className="stat" style={{ textAlign: 'left' }}>
+              <div className="value" style={{ fontSize: 15 }}>{d.device}</div>
+              <div className="label">Android {d.os}</div>
+              <span className={`badge ${d.result === 'PASSED' ? 'ok' : 'risk'}`} style={{ display: 'inline-block', marginTop: 4 }}>
+                {d.result || d.status}
+              </span>
+              <div className="muted" style={{ fontSize: 12, marginTop: 4 }}>
+                {d.deviceMinutes ? `${d.deviceMinutes} min de dispositivo` : ''}
+              </div>
+              {d.screenshotUrl ? (
+                <img
+                  src={`${process.env.NEXT_PUBLIC_API_BASE || 'http://localhost:3001'}${d.screenshotUrl}`}
+                  alt={`Captura en ${d.device}`}
+                  style={{ maxWidth: '100%', borderRadius: 8, marginTop: 8, border: '1px solid var(--border)' }}
+                />
+              ) : (
+                <div className="muted" style={{ fontSize: 12, marginTop: 8 }}>Sin captura disponible</div>
+              )}
+            </div>
+          ))}
         </div>
       )}
     </div>

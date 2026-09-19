@@ -78,3 +78,34 @@ export async function getRecording(recordingId: string) {
   const res = await fetch(`${API_BASE}/functional-test/record/${recordingId}`);
   return handle(res);
 }
+
+export async function stopRecording(recordingId: string) {
+  const res = await fetch(`${API_BASE}/functional-test/record/${recordingId}/stop`, { method: 'POST' });
+  return handle(res);
+}
+
+// --- AWS Device Farm (4 dispositivos reales) ---
+
+export async function getDeviceFarmStatus() {
+  const res = await fetch(`${API_BASE}/device-farm/status`);
+  return handle(res);
+}
+
+export async function runDeviceFarm(apkId: string, flowYaml: string) {
+  const res = await fetch(`${API_BASE}/device-farm/apk/${apkId}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ flowYaml }),
+  });
+  return handle(res);
+}
+
+export async function getDeviceFarmRun(runArn: string) {
+  const res = await fetch(`${API_BASE}/device-farm/run/${encodeURIComponent(runArn)}`);
+  return handle(res);
+}
+
+export async function getDeviceFarmRunDevices(runArn: string) {
+  const res = await fetch(`${API_BASE}/device-farm/run/${encodeURIComponent(runArn)}/devices`);
+  return handle(res);
+}

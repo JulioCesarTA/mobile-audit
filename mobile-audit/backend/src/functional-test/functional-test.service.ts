@@ -54,6 +54,22 @@ export class FunctionalTestService {
     return null;
   }
 
+  /** Captura la pantalla del dispositivo/emulador AHORA MISMO, para mostrar una "vista en vivo"
+   * en la web refrescándola cada 1-2s (no hace falta streaming de video real para esto). */
+  async liveScreenshot(): Promise<Buffer | null> {
+    const adb = await this.resolveAdb();
+    if (!adb) return null;
+    try {
+      const { stdout } = await execFileAsync(adb, ['exec-out', 'screencap', '-p'], {
+        encoding: 'buffer',
+        maxBuffer: 1024 * 1024 * 20,
+      });
+      return stdout as unknown as Buffer;
+    } catch {
+      return null;
+    }
+  }
+
   /** Carpeta raíz de Maestro (contiene bin/ y lib/*.jar). */
   private maestroHome(): string {
     return path.join(process.cwd(), 'tools', 'maestro');
@@ -273,7 +289,7 @@ export class FunctionalTestService {
   // sin haberlo tocado), esto compara capturas consecutivas de la jerarquía de UI para inferir
   // qué tocó y qué escribió de verdad: si desaparece un botón, se infiere un tapOn; si cambia el
   // valor de un campo de texto, se infiere un inputText. Corta solo al detectar el tap de logout.
-  private recordings = new Map<string, { actions: any[]; status: string; flows?: any }>();
+  private recordings = new Map<string, { actions: any[]; status: string; flows?: any; packageName?: string; stopRequested: boolean }>();
 
   private async screenNodesOnce(
     adb: string,
@@ -300,27 +316,20 @@ export class FunctionalTestService {
 
   /**
    * `uiautomator dump` a veces devuelve una lectura vieja o parcial si se lo llama muy seguido
-   * (limitación conocida de la herramienta, no de este código). Para no perder pasos por eso,
-   * lee dos veces seguidas y solo confía en el resultado si ambas coinciden.
+   * (limitación conocida de la herramienta, no de este código). ANTES intentábamos "confirmar"
+   * la lectura pidiendo el dump 2-3 veces seguidas rapidísimo y comparando — probado con logs
+   * reales: eso mismo terminaba saturando uiautomator, provocando que devolviera vacío una y
+   * otra vez durante varios segundos seguidos, perdiendo toda esa ventana de la grabación. Ahora
+   * se pide UNA sola vez; el espaciado mínimo entre llamadas lo controla quien llama a esto
+   * (`scheduleCheck`), no reintentos internos apretados.
    */
   private async screenNodes(
     adb: string,
   ): Promise<{ text: string; className: string; password: boolean; clickable: boolean; bounds: [number, number, number, number] | null }[]> {
-    let previous: string | null = null;
-    for (let i = 0; i < 5; i++) {
-      const nodes = await this.screenNodesOnce(adb);
-      // Una lectura sin ningún botón casi seguro es un dump parcial/corrupto (nuestra app
-      // siempre tiene al menos uno visible) — la descartamos aunque "coincida" con la anterior.
-      if (!nodes.some((n) => /Button/.test(n.className))) {
-        previous = null;
-        await new Promise((r) => setTimeout(r, 300));
-        continue;
-      }
-      const signature = nodes.map((n) => n.text).join('|');
-      if (signature === previous) return nodes;
-      previous = signature;
-      await new Promise((r) => setTimeout(r, 300));
-    }
+    const nodes = await this.screenNodesOnce(adb);
+    if (nodes.some((n) => /Button/.test(n.className))) return nodes;
+    // Un solo reintento, con una pausa real (no apretada), si la primera lectura vino vacía.
+    await new Promise((r) => setTimeout(r, 400));
     return this.screenNodesOnce(adb);
   }
 
@@ -333,7 +342,7 @@ export class FunctionalTestService {
    * desapareció, que falla apenas cambian dos o más botones a la vez, como pasa en cualquier
    * cambio de pantalla).
    */
-  private startTouchCapture(adb: string): { taps: { ts: number; x: number; y: number }[]; stop: () => void } {
+  private startTouchCapture(adb: string, onActivity: () => void): { taps: { ts: number; x: number; y: number }[]; stop: () => void } {
     const taps: { ts: number; x: number; y: number }[] = [];
     let scaleX = 1;
     let scaleY = 1;
@@ -355,6 +364,7 @@ export class FunctionalTestService {
       } catch {
         // seguimos con la escala por default si no se pudo consultar
       }
+      this.logger.log(`[touch-debug] escala calculada: scaleX=${scaleX} scaleY=${scaleY}`);
 
       proc = spawn(adb, ['shell', 'getevent', '-lt']);
       let buffer = '';
@@ -369,8 +379,12 @@ export class FunctionalTestService {
           if (yMatch) lastY = parseInt(yMatch[1], 16);
           const trackingId = line.match(/ABS_MT_TRACKING_ID\s+([0-9a-f]+)/i);
           if (trackingId && trackingId[1].toLowerCase() !== 'ffffffff') {
-            taps.push({ ts: Date.now(), x: Math.round(lastX * scaleX), y: Math.round(lastY * scaleY) });
+            const x = Math.round(lastX * scaleX);
+            const y = Math.round(lastY * scaleY);
+            taps.push({ ts: Date.now(), x, y });
             if (taps.length > 50) taps.shift();
+            this.logger.log(`[touch-debug] touch-down real detectado: raw=(${lastX},${lastY}) escalado=(${x},${y})`);
+            onActivity();
           }
         }
       });
@@ -400,52 +414,130 @@ export class FunctionalTestService {
     await new Promise((r) => setTimeout(r, 2000));
 
     const id = crypto.randomUUID();
-    const rec = { actions: [] as any[], status: 'recording' as string, flows: undefined as any };
+    const rec = { actions: [] as any[], status: 'recording' as string, flows: undefined as any, packageName, stopRequested: false };
     this.recordings.set(id, rec);
 
-    const touch = this.startTouchCapture(adb);
+    // Cada toque real dispara `scheduleCheck` (más abajo) para revisar la pantalla casi al
+    // instante, en vez de esperar el próximo tick de un timer fijo — así una escritura + tap
+    // rápidos ya no pueden pasar completos entre dos revisiones sin que los veamos.
+    const touch = this.startTouchCapture(adb, () => scheduleCheck(400));
     const baseline = await this.screenNodes(adb);
     let lastNodes = baseline;
     let lastButtons = baseline.filter((n) => /Button/.test(n.className)).map((n) => n.text);
     let lastEdits = baseline.filter((n) => /EditText/.test(n.className));
     let screenHints = lastEdits.map((n) => n.text);
 
-    /** Busca, entre los toques reales capturados, uno reciente que caiga dentro de algún
-     * elemento tocable de la pantalla ANTERIOR — así sabemos con certeza cuál se tocó en vez
-     * de adivinar cuál de los botones que desaparecieron fue. */
+    // Marca cuándo fue la última lectura procesada — para resolver un tap solo miramos toques
+    // OCURRIDOS DESDE ENTONCES, nunca uno posterior (que ya sería de la pantalla nueva, no el
+    // que causó la transición que estamos intentando explicar).
+    let lastReadAt = Date.now();
+
+    /** Busca, entre los toques reales capturados desde la última lectura, uno que caiga dentro
+     * de un BOTÓN (nunca un campo de texto — tocar un campo para escribir no es "tocar para
+     * navegar", aunque Android también lo marque como clickable="true") de la pantalla ANTERIOR
+     * — así sabemos con certeza cuál se tocó en vez de adivinar cuál de los botones desapareció. */
     const resolveTappedByCoords = (): string | null => {
-      const recent = touch.taps.filter((t) => Date.now() - t.ts < 4000);
+      const candidates = new Set(lastNodes.filter((n) => /Button/.test(n.className)).map((n) => n.text));
+      const recent = touch.taps.filter((t) => t.ts >= lastReadAt - 300);
       for (let i = recent.length - 1; i >= 0; i--) {
         const { x, y } = recent[i];
         const hit = lastNodes
-          .filter((n) => n.clickable && n.bounds && x >= n.bounds[0] && x <= n.bounds[2] && y >= n.bounds[1] && y <= n.bounds[3])
+          .filter((n) => /Button/.test(n.className) && n.bounds && x >= n.bounds[0] && x <= n.bounds[2] && y >= n.bounds[1] && y <= n.bounds[3])
           .sort((a, b) => (a.bounds![2] - a.bounds![0]) * (a.bounds![3] - a.bounds![1]) - (b.bounds![2] - b.bounds![0]) * (b.bounds![3] - b.bounds![1]))[0];
+        this.logger.log(`[touch-debug] resolviendo tap (${x},${y}) contra botones ${JSON.stringify([...candidates])} -> ${hit ? `"${hit.text}"` : 'NINGUNO'}`);
         if (hit) return hit.text;
       }
       return null;
     };
 
     const startedAt = Date.now();
-    // Recursivo con setTimeout (no setInterval): cada lectura de uiautomator dump puede tardar
-    // más de un tick si hace reintentos por estabilidad. Con setInterval eso hacía que dos
-    // lecturas corrieran en paralelo sobre el mismo dispositivo y se corrompieran entre sí.
-    // Este loop espera a que termine una vuelta completa antes de arrancar la siguiente.
-    const tick = async () => {
+    let running = false;
+    let pendingTimer: ReturnType<typeof setTimeout> | null = null;
+    // En vez de un timer fijo (que dejaba huecos donde un usuario rápido escribía y tocaba
+    // "Ingresar" antes de la próxima revisión, perdiendo esos pasos para siempre), esto agenda
+    // una revisión pronto cada vez que hay actividad real, con un `running` como mutex para que
+    // nunca corran dos revisiones en paralelo sobre el mismo dispositivo (eso corrompía las
+    // lecturas de `uiautomator dump`, ver comentario histórico en `screenNodes`).
+    // OJO: esto es un THROTTLE, no un debounce — si reiniciáramos el timer en cada toque
+    // (como hacía antes), alguien escribiendo sin pausas nunca dispararía ninguna revisión
+    // hasta detenerse del todo, y para entonces ya estaba en la pantalla siguiente: el campo
+    // que llenó quedaba completamente sin registrar. Dejando el timer ya agendado intacto, en
+    // cambio, se revisa cada ~400ms durante una tanda continua de actividad, no solo al final.
+    // Piso real entre intentos de dump: probado con logs reales que llamar a `uiautomator dump`
+    // más seguido que esto lo satura y empieza a devolver vacío en cadena durante varios
+    // segundos — perdiendo justo la ventana que queríamos capturar mejor. 700ms es el balance
+    // que encontramos entre "reactivo" y "no lo rompe".
+    const MIN_GAP_MS = 700;
+    let lastAttemptAt = 0;
+    const scheduleCheck = (delayMs: number) => {
+      if (pendingTimer) return;
+      const wait = Math.max(delayMs, MIN_GAP_MS - (Date.now() - lastAttemptAt));
+      pendingTimer = setTimeout(runTick, wait);
+    };
+
+    const runTick = async () => {
+      pendingTimer = null;
       if (rec.status !== 'recording') return;
+      if (running) {
+        scheduleCheck(200);
+        return;
+      }
+      running = true;
+      lastAttemptAt = Date.now();
+      try {
+        await tickOnce();
+      } catch (err: any) {
+        // Si CUALQUIER cosa de acá explota sin que lo hayamos previsto, preferimos terminar la
+        // grabación con al menos el YAML de lo capturado hasta ahora, en vez de dejar el estado
+        // colgado en "recording"/"processing" para siempre sin ningún aviso en el frontend.
+        this.logger.error(`Grabación ${id}: error inesperado, cerrando con lo capturado hasta ahora — ${err?.message}`);
+        touch.stop();
+        rec.status = 'processing';
+        rec.flows = { fullYaml: this.actionsToYaml(packageName!, rec.actions), flows: [{ nombre: 'Grabación cortada por un error interno', resumen: String(err?.message || err) }] };
+        rec.status = 'done';
+      } finally {
+        running = false;
+      }
+    };
+
+    const tickOnce = async () => {
       const nodes = await this.screenNodes(adb);
+      // Además de reaccionar a cada toque real, seguimos con un latido de fondo (2.5s) por si
+      // algo cambia sin generar un touch-down que podamos ver (poco común, pero es la red de
+      // seguridad para no depender 100% del detector de toques).
+      if (rec.status === 'recording') scheduleCheck(2500);
       if (!nodes.length) {
-        setTimeout(tick, 1500);
+        this.logger.warn('[touch-debug] dump vacío/fallido este intento, se descarta y se reintenta en el próximo latido');
         return;
       }
       const buttons = nodes.filter((n) => /Button/.test(n.className)).map((n) => n.text);
       const edits = nodes.filter((n) => /EditText/.test(n.className));
+      this.logger.log(
+        `[touch-debug] tick: buttons=${JSON.stringify(buttons)} edits=${JSON.stringify(edits.map((e) => e.text))} clickables=${JSON.stringify(nodes.filter((n) => n.clickable).map((n) => ({ text: n.text, bounds: n.bounds })))}`,
+      );
 
       if (buttons.join('|') !== lastButtons.join('|')) {
         // Preferimos la coordenada real del toque (siempre correcta); si no hay señal de touch
         // disponible (por ejemplo, se navegó con taps sintéticos de `adb shell input`, que no
-        // generan eventos de touch reales), caemos al heurístico viejo como mejor esfuerzo.
-        const tapped = resolveTappedByCoords() || lastButtons.find((b) => !buttons.includes(b));
-        if (tapped) rec.actions.push({ type: 'tap', text: tapped });
+        // generan eventos de touch reales), caemos al heurístico viejo como mejor esfuerzo — pero
+        // ese heurístico solo es CONFIABLE cuando desapareció un único botón candidato; si
+        // desaparecieron varios a la vez (cualquier cambio de pantalla completo), es una
+        // adivinanza, y una adivinanza nunca debería poder disparar el corte de "hizo logout"
+        // (probado: adivinaba "Cerrar sesión" en medio de la navegación real y cortaba la
+        // grabación mucho antes de tiempo).
+        const viaCoords = resolveTappedByCoords();
+        const missing = lastButtons.filter((b) => !buttons.includes(b));
+        // Si no hay coordenada real Y desaparece más de un botón a la vez, no hay forma de saber
+        // cuál se tocó — antes metíamos una adivinanza (missing[0]) igual, y eso terminaba
+        // escribiendo un `tapOn` a un botón que en realidad nunca se tocó, ensuciando el YAML
+        // final con un paso falso. Mejor un hueco visible que un paso inventado.
+        if (viaCoords) {
+          rec.actions.push({ type: 'tap', text: viaCoords, confident: true });
+        } else if (missing.length === 1) {
+          rec.actions.push({ type: 'tap', text: missing[0], confident: true });
+        } else if (missing.length > 1) {
+          rec.actions.push({ type: 'tap', text: null, confident: false, candidates: missing });
+        }
         screenHints = edits.map((n) => n.text);
       } else {
         edits.forEach((n, i) => {
@@ -468,20 +560,20 @@ export class FunctionalTestService {
       lastNodes = nodes;
       lastButtons = buttons;
       lastEdits = edits;
+      lastReadAt = Date.now();
 
-      const loggedOut = rec.actions.some((a) => a.type === 'tap' && /cerrar sesi[oó]n|logout|salir/i.test(a.text));
+      const loggedOut = rec.actions.some((a) => a.type === 'tap' && a.confident !== false && /cerrar sesi[oó]n|logout|salir/i.test(a.text));
       const timedOut = Date.now() - startedAt > 5 * 60 * 1000;
-      if (loggedOut || timedOut) {
+      if (loggedOut || timedOut || rec.stopRequested) {
+        if (pendingTimer) clearTimeout(pendingTimer);
         touch.stop();
         await execAsync(`"${adb}" shell svc power stayon false`).catch(() => {});
         rec.status = 'processing';
         rec.flows = await this.segmentFlows(packageName, rec.actions);
         rec.status = 'done';
-        return;
       }
-      setTimeout(tick, 1500);
     };
-    setTimeout(tick, 1500);
+    scheduleCheck(400);
 
     return { available: true, recordingId: id, packageName };
   }
@@ -490,6 +582,15 @@ export class FunctionalTestService {
     const rec = this.recordings.get(id);
     if (!rec) return { available: false, message: 'No existe esa grabación.' };
     return { available: true, status: rec.status, steps: rec.actions.length, flows: rec.flows?.flows, fullYaml: rec.flows?.fullYaml };
+  }
+
+  /** Corte manual: para cuando el usuario ya terminó y no hubo (o no se confía en) un tap de
+   * logout detectado solo. El próximo tick del loop de grabación ve `stopRequested` y cierra. */
+  stopRecording(id: string) {
+    const rec = this.recordings.get(id);
+    if (!rec) return { available: false, message: 'No existe esa grabación.' };
+    rec.stopRequested = true;
+    return { available: true };
   }
 
   /**
@@ -502,8 +603,13 @@ export class FunctionalTestService {
   private actionsToYaml(appId: string, actions: any[], resetState = true): string {
     const lines = resetState ? [`appId: ${appId}`, '---', '- launchApp:', '    clearState: true'] : [`appId: ${appId}`, '---', '- launchApp'];
     for (const a of actions) {
-      if (a.type === 'tap') lines.push(`- tapOn: "${a.text}"`);
-      else if (a.type === 'input') {
+      if (a.type === 'tap' && a.text) lines.push(`- tapOn: "${a.text}"`);
+      else if (a.type === 'tap' && !a.text) {
+        // No pudimos saber con certeza cuál de estos botones se tocó (desaparecieron varios a
+        // la vez y no hubo coordenada real de touch) — dejamos la duda escrita en vez de
+        // inventar un tapOn a un botón que quizás nunca se tocó.
+        lines.push(`# TODO: acá se tocó uno de estos, no se pudo determinar cuál: ${(a.candidates || []).join(', ')}`);
+      } else if (a.type === 'input') {
         lines.push(`- tapOn: "${a.field}"`);
         lines.push(`- inputText: "${a.value}"`);
       }
@@ -518,8 +624,22 @@ export class FunctionalTestService {
    * en vez de perder la grabación.
    */
   private async segmentFlows(appId: string, actions: any[]): Promise<any> {
-    if (!actions.length) return [];
-    const describe = (a: any) => (a.type === 'tap' ? `tocó "${a.text}"` : `escribió "${a.value}" en el campo "${a.field}"`);
+    // Ojo con esto: devolver un array vacío acá (en vez del objeto {fullYaml, flows} de siempre)
+    // hacía que el frontend no mostrara NADA ni ningún error — el botón simplemente volvía a su
+    // estado inicial en silencio. Si no se capturó ninguna acción, igual devolvemos la forma
+    // correcta, con un aviso explícito en vez de quedarnos callados.
+    if (!actions.length) {
+      return {
+        fullYaml: this.actionsToYaml(appId, actions),
+        flows: [{ nombre: 'Sin acciones detectadas', resumen: 'No se registró ningún toque ni texto escrito durante la grabación.' }],
+      };
+    }
+    const describe = (a: any) =>
+      a.type === 'tap'
+        ? a.text
+          ? `tocó "${a.text}"`
+          : `tocó algo indeterminado (uno de: ${(a.candidates || []).join(', ')})`
+        : `escribió "${a.value}" en el campo "${a.field}"`;
     const lineas = actions.map(describe);
     const numeradas = lineas.map((l, i) => `${i + 1}. ${l}`).join('\n');
     // Le pedimos que copie el texto exacto de la primera y última acción de cada flujo, no que
