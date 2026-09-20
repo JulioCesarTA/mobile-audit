@@ -12,4 +12,11 @@ export class ReportsController {
     if (!body?.text?.trim()) throw new BadRequestException('Falta el texto del pedido.');
     return this.reportsService.generateReport(req.user.id, body.text, body.desde, body.hasta);
   }
+
+  @Post('command')
+  command(@Body() body: { instruccion?: string; columnas?: string[] }) {
+    if (!body?.instruccion?.trim()) throw new BadRequestException('Falta la instrucción.');
+    if (!body?.columnas?.length) throw new BadRequestException('Faltan las columnas actuales.');
+    return this.reportsService.classifyTableCommand(body.instruccion, body.columnas);
+  }
 }

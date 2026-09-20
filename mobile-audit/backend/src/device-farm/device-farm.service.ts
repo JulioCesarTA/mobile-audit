@@ -92,19 +92,43 @@ export class DeviceFarmService {
     { tier: 'baja', arn: 'arn:aws:devicefarm:us-west-2::device:C1302B64CEB7409787C701BE4856FEEB' },
   ];
 
-  private async ensureDevicePool(aws: string, projectArn: string): Promise<string> {
-    const POOL_NAME = 'mobile-audit-3-gamas';
+  async listDevices() {
+    const st = await this.status();
+    if (!st.available) return st;
+    const aws = await this.resolveAws();
+    const result = await this.cli(aws!, ['devicefarm', 'list-devices']);
+    const devices = (result.devices || [])
+      .filter((d: any) => d.platform === 'ANDROID')
+      .map((d: any) => ({
+        arn: d.arn,
+        name: d.name,
+        manufacturer: d.manufacturer,
+        model: d.model,
+        formFactor: d.formFactor,
+        os: d.os,
+        availability: d.availability,
+      }));
+    return { available: true, devices };
+  }
+
+  // Junta los ARN elegidos por el usuario en un pool privado, reutilizándolo si ya
+  // se armó ese mismo grupo de dispositivos antes (el nombre es determinístico según
+  // los ARN, así no se acumulan pools nuevos en cada corrida con la misma selección).
+  private async ensureDevicePool(aws: string, projectArn: string, deviceArns: string[]): Promise<string> {
+    const sorted = [...deviceArns].sort();
+    const hash = crypto.createHash('sha1').update(sorted.join(',')).digest('hex').slice(0, 12);
+    const poolName = `mobile-audit-${hash}`;
     const list = await this.cli(aws, ['devicefarm', 'list-device-pools', '--arn', projectArn, '--type', 'PRIVATE']);
-    const existing = list.devicePools?.find((p: any) => p.name === POOL_NAME);
+    const existing = list.devicePools?.find((p: any) => p.name === poolName);
     if (existing) return existing.arn;
-    const rules = JSON.stringify([{ attribute: 'ARN', operator: 'IN', value: JSON.stringify(this.TIER_DEVICES.map((d) => d.arn)) }]);
+    const rules = JSON.stringify([{ attribute: 'ARN', operator: 'IN', value: JSON.stringify(sorted) }]);
     const created = await this.cli(aws, [
       'devicefarm',
       'create-device-pool',
       '--project-arn',
       projectArn,
       '--name',
-      POOL_NAME,
+      poolName,
       '--rules',
       rules,
     ]);
@@ -161,9 +185,10 @@ artifacts:
 `;
   }
 
-  async run(apkId: string, flowYaml: string) {
+  async run(apkId: string, flowYaml: string, deviceArns?: string[]) {
     const st = await this.status();
     if (!st.available) return st;
+    const elegidos = deviceArns?.length ? deviceArns : this.TIER_DEVICES.map((d) => d.arn);
     const aws = await this.resolveAws();
     const apk = this.apkService.get(apkId);
 
@@ -187,8 +212,8 @@ artifacts:
     fs.unlink(placeholderZip, () => {});
     this.logger.log(`Device Farm: paquete de relleno subido ${testPackageArn}`);
 
-    const devicePoolArn = await this.ensureDevicePool(aws!, projectArn);
-    this.logger.log(`Device Farm: usando pool de 3 dispositivos (alta/media/baja) ${devicePoolArn}`);
+    const devicePoolArn = await this.ensureDevicePool(aws!, projectArn, elegidos);
+    this.logger.log(`Device Farm: usando pool de ${elegidos.length} dispositivo(s) elegidos ${devicePoolArn}`);
 
     const runName = `mobile-audit-${Date.now()}`;
     const scheduled = await this.cli(aws!, [

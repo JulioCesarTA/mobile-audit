@@ -53,4 +53,20 @@ class Api {
     );
     return _handle(res);
   }
+
+  static Future<Map<String, dynamic>> tableCommand(
+    String token,
+    String instruccion,
+    List<String> columnas,
+  ) async {
+    final res = await http.post(
+      Uri.parse('$baseUrl/reports/command'),
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': 'Bearer $token',
+      },
+      body: jsonEncode({'instruccion': instruccion, 'columnas': columnas}),
+    );
+    return _handle(res);
+  }
 }

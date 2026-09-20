@@ -9,6 +9,7 @@ import {
   getConnectedDevices,
   runMultiDevice,
   getDeviceFarmStatus,
+  getDeviceFarmDevices,
   runDeviceFarm,
   getDeviceFarmRun,
   getDeviceFarmRunDevices,
@@ -28,6 +29,8 @@ export default function Home() {
 
   const [deviceFarmStatus, setDeviceFarmStatus] = useState<any>(null);
   const [deviceFarmRun, setDeviceFarmRun] = useState<any>(null);
+  const [deviceFarmDevices, setDeviceFarmDevices] = useState<any[]>([]);
+  const [deviceFarmDevicesLoading, setDeviceFarmDevicesLoading] = useState(false);
 
   const [usbDevices, setUsbDevices] = useState<any[]>([]);
   const [usbRunning, setUsbRunning] = useState(false);
@@ -39,7 +42,16 @@ export default function Home() {
 
   useEffect(() => {
     getFunctionalStatus().then(setFuncionalStatus).catch(() => {});
-    getDeviceFarmStatus().then(setDeviceFarmStatus).catch(() => {});
+    getDeviceFarmStatus().then((s) => {
+      setDeviceFarmStatus(s);
+      if (s?.available) {
+        setDeviceFarmDevicesLoading(true);
+        getDeviceFarmDevices()
+          .then((d) => setDeviceFarmDevices(d?.devices || []))
+          .catch(() => {})
+          .finally(() => setDeviceFarmDevicesLoading(false));
+      }
+    }).catch(() => {});
     refreshUsbDevices();
     setUserEmail(localStorage.getItem('mobile-audit-email'));
   }, []);
@@ -95,11 +107,11 @@ export default function Home() {
     }
   }
 
-  async function correrEnAws() {
-    if (!apk || !flowYaml.trim()) return;
+  async function correrEnAws(deviceArns: string[]) {
+    if (!apk || !flowYaml.trim() || !deviceArns.length) return;
     setError(null);
     try {
-      const started = await runDeviceFarm(apk.id, flowYaml);
+      const started = await runDeviceFarm(apk.id, flowYaml, deviceArns);
       if (!started.available) { setError(started.message); return; }
       setDeviceFarmRun({ status: 'SCHEDULING', runArn: started.runArn, consoleUrl: started.consoleUrl });
     } catch (err: any) {
@@ -179,6 +191,8 @@ export default function Home() {
             onCorrerEnUsb={correrEnUsb}
             deviceFarmStatus={deviceFarmStatus}
             deviceFarmRun={deviceFarmRun}
+            deviceFarmDevices={deviceFarmDevices}
+            deviceFarmDevicesLoading={deviceFarmDevicesLoading}
             onCorrerEnAws={correrEnAws}
           />
         </div>
@@ -207,6 +221,8 @@ function FuncionalView({
   onCorrerEnUsb,
   deviceFarmStatus,
   deviceFarmRun,
+  deviceFarmDevices,
+  deviceFarmDevicesLoading,
   onCorrerEnAws,
 }: any) {
   return (
@@ -272,7 +288,14 @@ function FuncionalView({
         onRun={onCorrerEnUsb}
       />
 
-      <PortabilidadAws status={deviceFarmStatus} run={deviceFarmRun} flowYaml={flowYaml} onRun={onCorrerEnAws} />
+      <PortabilidadAws
+        status={deviceFarmStatus}
+        run={deviceFarmRun}
+        flowYaml={flowYaml}
+        devices={deviceFarmDevices}
+        devicesLoading={deviceFarmDevicesLoading}
+        onRun={onCorrerEnAws}
+      />
     </div>
   );
 }
@@ -332,21 +355,82 @@ function PortabilidadUsb({ devices, onRefresh, running, result, flowYaml, onRun 
   );
 }
 
-function PortabilidadAws({ status, run, flowYaml, onRun }: any) {
+function PortabilidadAws({ status, run, flowYaml, devices, devicesLoading, onRun }: any) {
   const base = process.env.NEXT_PUBLIC_API_BASE || 'http://localhost:3001';
   const busy = run && run.status !== 'COMPLETED';
+  const [filtro, setFiltro] = useState('');
+  const [seleccionados, setSeleccionados] = useState<string[]>([]);
+
+  const lista: any[] = devices || [];
+  const filtrados = filtro.trim()
+    ? lista.filter((d) => `${d.name} ${d.manufacturer} ${d.model} ${d.os}`.toLowerCase().includes(filtro.toLowerCase()))
+    : lista;
+
+  function toggle(arn: string) {
+    setSeleccionados((prev) => (prev.includes(arn) ? prev.filter((a) => a !== arn) : [...prev, arn]));
+  }
+
   return (
     <div style={{ marginTop: 32 }}>
-      <h2>Portabilidad en 3 dispositivos reales (AWS Device Farm)</h2>
+      <h2>Portabilidad en dispositivos reales (AWS Device Farm)</h2>
       <p className="muted">
-        Corre el mismo YAML de arriba en 3 teléfonos reales de gama alta, media y baja en la nube
-        de AWS, y trae la captura final de cada uno (o la pantalla del error, si falló ahí).
+        Elegí uno o más dispositivos Android reales disponibles en AWS Device Farm, corré el mismo
+        YAML de arriba en cada uno, y traé la captura final (o la pantalla del error, si falló ahí).
       </p>
       <StatusBanner status={status} />
       {status?.available && (
-        <button onClick={onRun} disabled={!flowYaml.trim() || busy} style={{ marginBottom: 16 }}>
-          {busy ? `Corriendo en AWS… (${run.status || 'agendando'})` : 'Probar portabilidad en 3 dispositivos'}
-        </button>
+        <>
+          {devicesLoading && <p className="muted">Cargando dispositivos disponibles en AWS…</p>}
+          {!devicesLoading && lista.length === 0 && (
+            <p className="muted">No se encontraron dispositivos Android disponibles en tu cuenta de AWS.</p>
+          )}
+          {!devicesLoading && lista.length > 0 && (
+            <div style={{ marginBottom: 16 }}>
+              <input
+                type="text"
+                placeholder="Buscar por nombre, marca, modelo o Android…"
+                value={filtro}
+                onChange={(e) => setFiltro(e.target.value)}
+                style={{ width: '100%', marginBottom: 8, padding: 8 }}
+              />
+              <div
+                style={{
+                  maxHeight: 260,
+                  overflowY: 'auto',
+                  border: '1px solid var(--border)',
+                  borderRadius: 8,
+                  padding: 8,
+                }}
+              >
+                {filtrados.map((d) => (
+                  <label key={d.arn} style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '4px 0' }}>
+                    <input
+                      type="checkbox"
+                      checked={seleccionados.includes(d.arn)}
+                      onChange={() => toggle(d.arn)}
+                    />
+                    <span>
+                      {d.manufacturer} {d.model} — Android {d.os} ({d.formFactor})
+                    </span>
+                  </label>
+                ))}
+                {filtrados.length === 0 && <p className="muted" style={{ margin: 0 }}>Sin resultados para "{filtro}".</p>}
+              </div>
+              <p className="muted" style={{ fontSize: 13, marginTop: 8 }}>
+                {seleccionados.length} dispositivo(s) elegido(s)
+              </p>
+            </div>
+          )}
+          <button
+            onClick={() => onRun(seleccionados)}
+            disabled={!flowYaml.trim() || busy || !seleccionados.length}
+            style={{ marginBottom: 16 }}
+          >
+            {busy
+              ? `Corriendo en AWS… (${run.status || 'agendando'})`
+              : `Probar en ${seleccionados.length || ''} dispositivo(s) elegido(s)`}
+          </button>
+        </>
       )}
       {!flowYaml.trim() && status?.available && (
         <p className="muted" style={{ fontSize: 13 }}>Escribí o generá un YAML arriba primero.</p>

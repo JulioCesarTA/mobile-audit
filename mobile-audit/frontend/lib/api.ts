@@ -74,11 +74,16 @@ export async function getDeviceFarmStatus() {
   return handle(res);
 }
 
-export async function runDeviceFarm(apkId: string, flowYaml: string) {
+export async function getDeviceFarmDevices() {
+  const res = await fetch(`${API_BASE}/device-farm/devices`);
+  return handle(res);
+}
+
+export async function runDeviceFarm(apkId: string, flowYaml: string, deviceArns?: string[]) {
   const res = await fetch(`${API_BASE}/device-farm/apk/${apkId}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ flowYaml }),
+    body: JSON.stringify({ flowYaml, deviceArns }),
   });
   return handle(res);
 }
