@@ -5,8 +5,9 @@ import { FunctionalTestModule } from './functional-test/functional-test.module';
 import { DeviceFarmModule } from './device-farm/device-farm.module';
 import { PrismaModule } from './prisma/prisma.module';
 import { AuthModule } from './auth/auth.module';
+import { ReportsModule } from './reports/reports.module';
 
 @Module({
-  imports: [PrismaModule, AuthModule, ApkModule, PerformanceModule, FunctionalTestModule, DeviceFarmModule],
+  imports: [PrismaModule, AuthModule, ReportsModule, ApkModule, PerformanceModule, FunctionalTestModule, DeviceFarmModule],
 })
 export class AppModule {}

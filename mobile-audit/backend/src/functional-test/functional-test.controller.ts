@@ -11,9 +11,19 @@ export class FunctionalTestController {
     return this.service.status();
   }
 
+  @Get('devices')
+  devices() {
+    return this.service.listDevices();
+  }
+
   @Post('apk/:apkId')
   run(@Param('apkId') apkId: string, @Body() body: { flowYaml?: string }) {
     return this.service.runSmokeTest(apkId, body?.flowYaml);
+  }
+
+  @Post('apk/:apkId/multi')
+  runMulti(@Param('apkId') apkId: string, @Body() body: { flowYaml?: string }) {
+    return this.service.runOnAllConnectedDevices(apkId, body?.flowYaml);
   }
 
   @Get('screenshot/:filename')

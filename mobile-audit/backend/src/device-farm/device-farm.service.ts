@@ -11,7 +11,6 @@ import { ApkService } from '../apk/apk.service';
 const execFileAsync = promisify(execFile);
 const REGION = 'us-west-2';
 const SCREENSHOTS_DIR = path.join(process.cwd(), 'uploads', 'device-farm-screenshots');
-  
 @Injectable()
 export class DeviceFarmService {
   private readonly logger = new Logger(DeviceFarmService.name);

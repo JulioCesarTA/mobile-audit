@@ -44,9 +44,13 @@ export class PerformanceService {
     return fs.existsSync(win) ? win : posix;
   }
 
-  private async batteryLevel(adb: string): Promise<number | null> {
+  private adbBase(adb: string, serial?: string): string {
+    return serial ? `"${adb}" -s ${serial}` : `"${adb}"`;
+  }
+
+  private async batteryLevel(adb: string, serial?: string): Promise<number | null> {
     try {
-      const { stdout } = await execAsync(`"${adb}" shell dumpsys battery`);
+      const { stdout } = await execAsync(`${this.adbBase(adb, serial)} shell dumpsys battery`);
       const m = stdout.match(/level:\s*(\d+)/);
       return m ? Number(m[1]) : null;
     } catch {
@@ -54,9 +58,9 @@ export class PerformanceService {
     }
   }
 
-  private async pssMb(adb: string, packageName: string): Promise<number | null> {
+  private async pssMb(adb: string, packageName: string, serial?: string): Promise<number | null> {
     try {
-      const { stdout } = await execAsync(`"${adb}" shell dumpsys meminfo ${packageName}`);
+      const { stdout } = await execAsync(`${this.adbBase(adb, serial)} shell dumpsys meminfo ${packageName}`);
       const m = stdout.match(/TOTAL PSS:\s*(\d+)/);
       return m ? Number((Number(m[1]) / 1024).toFixed(1)) : null;
     } catch {
@@ -64,13 +68,14 @@ export class PerformanceService {
     }
   }
 
-  private async measureColdStart(adb: string, packageName: string): Promise<{ available: boolean; totalTimeMs?: number; note?: string }> {
+  private async measureColdStart(adb: string, packageName: string, serial?: string): Promise<{ available: boolean; totalTimeMs?: number; note?: string }> {
+    const base = this.adbBase(adb, serial);
     try {
-      const { stdout: resolved } = await execAsync(`"${adb}" shell cmd package resolve-activity --brief ${packageName}`);
+      const { stdout: resolved } = await execAsync(`${base} shell cmd package resolve-activity --brief ${packageName}`);
       const activity = resolved.trim().split('\n').pop()?.trim();
       if (!activity || !activity.includes('/')) return { available: false, note: 'No se pudo resolver la activity principal.' };
-      await execAsync(`"${adb}" shell am force-stop ${packageName}`).catch(() => {});
-      const { stdout } = await execAsync(`"${adb}" shell am start -W -n ${activity}`);
+      await execAsync(`${base} shell am force-stop ${packageName}`).catch(() => {});
+      const { stdout } = await execAsync(`${base} shell am start -W -n ${activity}`);
       const m = stdout.match(/TotalTime:\s*(\d+)/);
       if (!m) return { available: false, note: 'am start no devolvió TotalTime.' };
       return { available: true, totalTimeMs: Number(m[1]) };
@@ -79,7 +84,7 @@ export class PerformanceService {
     }
   }
 
-  async measureDuringFlow<T>(packageName: string, work: () => Promise<T>): Promise<{ perf: any; result: T }> {
+  async measureDuringFlow<T>(packageName: string, work: () => Promise<T>, serial?: string): Promise<{ perf: any; result: T }> {
     const adb = await this.resolveAdb();
     const tpPath = this.resolveTraceProcessor();
     if (!adb || !fs.existsSync(tpPath)) {
@@ -87,29 +92,30 @@ export class PerformanceService {
       return { perf: { available: false, message: 'Falta adb o trace_processor_shell para medir rendimiento.' }, result };
     }
 
-    const cierre = await this.measureColdStart(adb, packageName);
-    const batteryBefore = await this.batteryLevel(adb);
+    const base = this.adbBase(adb, serial);
+    const cierre = await this.measureColdStart(adb, packageName, serial);
+    const batteryBefore = await this.batteryLevel(adb, serial);
 
     const remoteTrace = `/data/misc/perfetto-traces/mobile-audit-${Date.now()}.pftrace`;
     const localTrace = path.join(TRACES_DIR, `${crypto.randomUUID()}.pftrace`);
     const CEILING_MS = 120000;
-    const { closed } = this.startTraceRecording(adb, packageName, remoteTrace, CEILING_MS);
+    const { closed } = this.startTraceRecording(adb, packageName, remoteTrace, CEILING_MS, serial);
 
     let result: T;
     try {
       result = await work();
     } finally {
-      await execAsync(`"${adb}" shell pkill -2 perfetto`).catch(() => {});
+      await execAsync(`${base} shell pkill -2 perfetto`).catch(() => {});
       await closed.catch(() => {});
     }
 
-    const batteryAfter = await this.batteryLevel(adb);
-    const pssAfter = await this.pssMb(adb, packageName);
+    const batteryAfter = await this.batteryLevel(adb, serial);
+    const pssAfter = await this.pssMb(adb, packageName, serial);
 
     let trace: any = { available: false, note: 'No se pudo bajar la traza de Perfetto.' };
     try {
-      await execAsync(`"${adb}" pull "${remoteTrace}" "${localTrace}"`, { maxBuffer: 1024 * 1024 * 50 });
-      await execAsync(`"${adb}" shell rm -f "${remoteTrace}"`).catch(() => {});
+      await execAsync(`${base} pull "${remoteTrace}" "${localTrace}"`, { maxBuffer: 1024 * 1024 * 50 });
+      await execAsync(`${base} shell rm -f "${remoteTrace}"`).catch(() => {});
       if (fs.existsSync(localTrace)) {
         trace = await this.queryTrace(tpPath, localTrace, packageName);
         fs.unlink(localTrace, () => {});
@@ -132,7 +138,7 @@ export class PerformanceService {
     return { perf, result };
   }
 
-  private startTraceRecording(adb: string, packageName: string, remotePath: string, ceilingMs: number): { closed: Promise<void> } {
+  private startTraceRecording(adb: string, packageName: string, remotePath: string, ceilingMs: number, serial?: string): { closed: Promise<void> } {
     const config = `
 buffers: { size_kb: 65536 fill_policy: DISCARD }
 buffers: { size_kb: 8192 fill_policy: DISCARD }
@@ -160,7 +166,8 @@ data_sources: {
 }
 duration_ms: ${ceilingMs}
 `;
-    const proc = spawn(adb, ['shell', 'perfetto', '-c', '-', '--txt', '-o', remotePath]);
+    const spawnArgs = serial ? ['-s', serial, 'shell', 'perfetto', '-c', '-', '--txt', '-o', remotePath] : ['shell', 'perfetto', '-c', '-', '--txt', '-o', remotePath];
+    const proc = spawn(adb, spawnArgs);
     proc.stdin.write(config);
     proc.stdin.end();
     const closed = new Promise<void>((resolve, reject) => {

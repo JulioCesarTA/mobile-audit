@@ -47,6 +47,26 @@ export class FunctionalTestService {
     return null;
   }
 
+  private adbBase(adb: string, serial?: string): string {
+    return serial ? `"${adb}" -s ${serial}` : `"${adb}"`;
+  }
+
+  async listDevices(): Promise<{ serial: string; model: string }[]> {
+    const adb = await this.resolveAdb();
+    if (!adb) return [];
+    try {
+      const { stdout } = await execAsync(`"${adb}" devices -l`);
+      const lines = stdout.split('\n').slice(1).map((l) => l.trim()).filter((l) => l && l.includes('device'));
+      return lines.map((line) => {
+        const serial = line.split(/\s+/)[0];
+        const model = (line.match(/model:(\S+)/) || [])[1] || serial;
+        return { serial, model: model.replace(/_/g, ' ') };
+      });
+    } catch {
+      return [];
+    }
+  }
+
   private maestroHome(): string {
     return path.join(process.cwd(), 'tools', 'maestro');
   }
@@ -64,24 +84,25 @@ export class FunctionalTestService {
     return 'java';
   }
 
-  private watchAndAcceptMiuiInstallPrompt(adb: string): () => void {
+  private watchAndAcceptMiuiInstallPrompt(adb: string, serial?: string): () => void {
     let stopped = false;
+    const base = this.adbBase(adb, serial);
     (async () => {
       while (!stopped) {
         try {
-          const { stdout: focus } = await execAsync(`"${adb}" shell dumpsys activity activities`, { maxBuffer: 1024 * 1024 * 5 });
+          const { stdout: focus } = await execAsync(`${base} shell dumpsys activity activities`, { maxBuffer: 1024 * 1024 * 5 });
           if (/AdbInstallActivity/.test(focus)) {
-            const nodes = await this.screenNodesOnce(adb);
+            const nodes = await this.screenNodesOnce(adb, serial);
             const tap = (n?: { bounds: [number, number, number, number] | null }) => {
               if (!n?.bounds) return Promise.resolve();
               const [x1, y1, x2, y2] = n.bounds;
-              return execAsync(`"${adb}" shell input tap ${Math.round((x1 + x2) / 2)} ${Math.round((y1 + y2) / 2)}`).catch(() => {});
+              return execAsync(`${base} shell input tap ${Math.round((x1 + x2) / 2)} ${Math.round((y1 + y2) / 2)}`).catch(() => {});
             };
             const recordar = nodes.find((n) => n.clickable && /recordar mi elecci[oó]n/i.test(n.text));
             const instalar = nodes.find((n) => n.clickable && n.text.trim().toLowerCase() === 'instalar');
             await Promise.all([tap(recordar), tap(instalar)]);
             if (instalar) {
-              this.logger.log('[miui-install] Diálogo "Instalar vía USB" detectado y aceptado automáticamente.');
+              this.logger.log(`[miui-install] Diálogo "Instalar vía USB" detectado y aceptado automáticamente${serial ? ` (${serial})` : ''}.`);
               await new Promise((r) => setTimeout(r, 800));
             }
           }
@@ -111,7 +132,7 @@ export class FunctionalTestService {
     return { available: true, maestroHome, java: this.resolveJava() };
   }
 
-  async runSmokeTest(apkId: string, flowYaml?: string) {
+  async runSmokeTest(apkId: string, flowYaml?: string, serial?: string) {
     const adb = await this.resolveAdb();
     const maestroHome = this.maestroHome();
     if (!adb || !fs.existsSync(path.join(maestroHome, 'lib'))) {
@@ -124,10 +145,11 @@ export class FunctionalTestService {
       return { available: true, error: 'No se pudo determinar el nombre de paquete del APK.' };
     }
 
+    const base = this.adbBase(adb, serial);
     const steps: { step: string; ok: boolean; detail?: string }[] = [];
 
     try {
-      const { stdout } = await execAsync(`"${adb}" install -r "${apk.filePath}"`, { maxBuffer: 1024 * 1024 * 20 });
+      const { stdout } = await execAsync(`${base} install -r "${apk.filePath}"`, { maxBuffer: 1024 * 1024 * 20 });
       steps.push({ step: 'install', ok: /Success/i.test(stdout), detail: stdout.trim() });
     } catch (err: any) {
       steps.push({ step: 'install', ok: false, detail: err.message });
@@ -138,14 +160,18 @@ export class FunctionalTestService {
     const flowFile = path.join(FLOWS_DIR, `${crypto.randomUUID()}.yaml`);
     fs.writeFileSync(flowFile, flow, 'utf-8');
 
-    await execAsync(`"${adb}" logcat -c`).catch(() => {});
+    await execAsync(`${base} logcat -c`).catch(() => {});
 
-    const stopWatcher = this.watchAndAcceptMiuiInstallPrompt(adb);
+    const stopWatcher = this.watchAndAcceptMiuiInstallPrompt(adb, serial);
     let maestroOutput = '';
     let maestroPassed = false;
     let performance: any = null;
     try {
-      const { perf, result } = await this.performanceService.measureDuringFlow(packageName, () => this.runMaestroFlow(maestroHome, flowFile));
+      const { perf, result } = await this.performanceService.measureDuringFlow(
+        packageName,
+        () => this.runMaestroFlow(maestroHome, flowFile, serial),
+        serial,
+      );
       performance = perf;
       maestroOutput = result.output;
       maestroPassed = result.passed;
@@ -159,7 +185,7 @@ export class FunctionalTestService {
 
     let crashLog: string | null = null;
     try {
-      const { stdout } = await execAsync(`"${adb}" logcat -d -b crash`, { maxBuffer: 1024 * 1024 * 10 });
+      const { stdout } = await execAsync(`${base} logcat -d -b crash`, { maxBuffer: 1024 * 1024 * 10 });
       if (stdout.includes(packageName) || /FATAL EXCEPTION/i.test(stdout)) {
         crashLog = stdout.slice(-3000);
       }
@@ -170,7 +196,8 @@ export class FunctionalTestService {
     const screenshotFile = `${crypto.randomUUID()}.png`;
     let screenshotSaved = false;
     try {
-      const { stdout } = await execFileAsync(adb, ['exec-out', 'screencap', '-p'], {
+      const args = serial ? ['-s', serial, 'exec-out', 'screencap', '-p'] : ['exec-out', 'screencap', '-p'];
+      const { stdout } = await execFileAsync(adb, args, {
         encoding: 'buffer',
         maxBuffer: 1024 * 1024 * 20,
       });
@@ -182,7 +209,7 @@ export class FunctionalTestService {
     if (screenshotSaved) steps.push({ step: 'screenshot', ok: true });
 
     const passed = maestroPassed && !crashLog;
-    const pantalla = await this.screenText(adb);
+    const pantalla = await this.screenText(adb, serial);
     const ai = await this.classify(flow, passed, pantalla);
 
     return {
@@ -203,9 +230,23 @@ export class FunctionalTestService {
     };
   }
 
-  private async screenText(adb: string): Promise<string> {
+  async runOnAllConnectedDevices(apkId: string, flowYaml?: string) {
+    const devices = await this.listDevices();
+    if (!devices.length) {
+      return { available: false, message: 'No hay ningún dispositivo conectado por USB.' };
+    }
+    const results = await Promise.all(
+      devices.map(async (d) => {
+        const result = await this.runSmokeTest(apkId, flowYaml, d.serial);
+        return { serial: d.serial, model: d.model, ...result };
+      }),
+    );
+    return { available: true, devices: results };
+  }
+
+  private async screenText(adb: string, serial?: string): Promise<string> {
     try {
-      const { stdout } = await execAsync(`"${adb}" shell -tt uiautomator dump /dev/tty`, { maxBuffer: 1024 * 1024 * 10 });
+      const { stdout } = await execAsync(`${this.adbBase(adb, serial)} shell -tt uiautomator dump /dev/tty`, { maxBuffer: 1024 * 1024 * 10 });
       const texts = [...stdout.matchAll(/text="([^"]*)"/g)].map((m) => m[1]).filter(Boolean);
       return Array.from(new Set(texts)).join(' | ');
     } catch {
@@ -231,7 +272,7 @@ export class FunctionalTestService {
     return `appId: ${packageName}\n---\n- launchApp\n- waitForAnimationToEnd\n- takeScreenshot: mobile-audit-default\n`;
   }
 
-  private runMaestroFlow(maestroHome: string, flowFile: string): Promise<{ output: string; passed: boolean }> {
+  private runMaestroFlow(maestroHome: string, flowFile: string, serial?: string): Promise<{ output: string; passed: boolean }> {
     return new Promise((resolve) => {
       const java = this.resolveJava();
       const classpath = path.join(maestroHome, 'lib', '*');
@@ -241,6 +282,7 @@ export class FunctionalTestService {
         classpath,
         'maestro.cli.AppKt',
         'test',
+        ...(serial ? ['--udid', serial] : []),
         flowFile,
       ];
 
@@ -275,9 +317,10 @@ export class FunctionalTestService {
 
   private async screenNodesOnce(
     adb: string,
+    serial?: string,
   ): Promise<{ text: string; className: string; password: boolean; clickable: boolean; bounds: [number, number, number, number] | null }[]> {
     try {
-      const { stdout } = await execAsync(`"${adb}" shell -tt uiautomator dump /dev/tty`, { maxBuffer: 1024 * 1024 * 10 });
+      const { stdout } = await execAsync(`${this.adbBase(adb, serial)} shell -tt uiautomator dump /dev/tty`, { maxBuffer: 1024 * 1024 * 10 });
       const nodes: { text: string; className: string; password: boolean; clickable: boolean; bounds: [number, number, number, number] | null }[] = [];
       const re = /<node[^>]*>/g;
       let m;

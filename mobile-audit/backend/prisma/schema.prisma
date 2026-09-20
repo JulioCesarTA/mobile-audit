@@ -80,7 +80,6 @@ model PortabilityDevice {
   result           String
   deviceMinutes    Decimal? @map("device_minutes")
   screenshotUrl    String?  @map("screenshot_url")
-
   portabilityRun PortabilityRun @relation(fields: [portabilityRunId], references: [id])
 
   @@map("portability_devices")

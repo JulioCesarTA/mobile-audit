@@ -51,6 +51,22 @@ export async function runFunctionalTest(apkId: string, flowYaml?: string) {
   return handle(res);
 }
 
+// --- Portabilidad en tus dispositivos USB ---
+
+export async function getConnectedDevices() {
+  const res = await fetch(`${API_BASE}/functional-test/devices`);
+  return handle(res);
+}
+
+export async function runMultiDevice(apkId: string, flowYaml?: string) {
+  const res = await fetch(`${API_BASE}/functional-test/apk/${apkId}/multi`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ flowYaml }),
+  });
+  return handle(res);
+}
+
 // --- Portabilidad en 3 dispositivos reales (AWS Device Farm) ---
 
 export async function getDeviceFarmStatus() {

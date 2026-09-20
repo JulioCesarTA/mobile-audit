@@ -6,6 +6,8 @@ import {
   uploadApk,
   getFunctionalStatus,
   runFunctionalTest,
+  getConnectedDevices,
+  runMultiDevice,
   getDeviceFarmStatus,
   runDeviceFarm,
   getDeviceFarmRun,
@@ -27,9 +29,18 @@ export default function Home() {
   const [deviceFarmStatus, setDeviceFarmStatus] = useState<any>(null);
   const [deviceFarmRun, setDeviceFarmRun] = useState<any>(null);
 
+  const [usbDevices, setUsbDevices] = useState<any[]>([]);
+  const [usbRunning, setUsbRunning] = useState(false);
+  const [usbResult, setUsbResult] = useState<any>(null);
+
+  function refreshUsbDevices() {
+    getConnectedDevices().then(setUsbDevices).catch(() => setUsbDevices([]));
+  }
+
   useEffect(() => {
     getFunctionalStatus().then(setFuncionalStatus).catch(() => {});
     getDeviceFarmStatus().then(setDeviceFarmStatus).catch(() => {});
+    refreshUsbDevices();
     setUserEmail(localStorage.getItem('mobile-audit-email'));
   }, []);
 
@@ -68,6 +79,19 @@ export default function Home() {
       setError(err.message);
     } finally {
       setFuncionalRunning(false);
+    }
+  }
+
+  async function correrEnUsb() {
+    if (!apk) return;
+    setUsbRunning(true);
+    setError(null);
+    try {
+      setUsbResult(await runMultiDevice(apk.id, flowYaml || undefined));
+    } catch (err: any) {
+      setError(err.message);
+    } finally {
+      setUsbRunning(false);
     }
   }
 
@@ -148,6 +172,11 @@ export default function Home() {
             flowYaml={flowYaml}
             onFlowYamlChange={setFlowYaml}
             onRun={runFuncional}
+            usbDevices={usbDevices}
+            onRefreshUsbDevices={refreshUsbDevices}
+            usbRunning={usbRunning}
+            usbResult={usbResult}
+            onCorrerEnUsb={correrEnUsb}
             deviceFarmStatus={deviceFarmStatus}
             deviceFarmRun={deviceFarmRun}
             onCorrerEnAws={correrEnAws}
@@ -164,7 +193,22 @@ function StatusBanner({ status }: { status: any }) {
   return null;
 }
 
-function FuncionalView({ status, result, running, flowYaml, onFlowYamlChange, onRun, deviceFarmStatus, deviceFarmRun, onCorrerEnAws }: any) {
+function FuncionalView({
+  status,
+  result,
+  running,
+  flowYaml,
+  onFlowYamlChange,
+  onRun,
+  usbDevices,
+  onRefreshUsbDevices,
+  usbRunning,
+  usbResult,
+  onCorrerEnUsb,
+  deviceFarmStatus,
+  deviceFarmRun,
+  onCorrerEnAws,
+}: any) {
   return (
     <div>
       <p className="muted">
@@ -219,7 +263,71 @@ function FuncionalView({ status, result, running, flowYaml, onFlowYamlChange, on
         </div>
       )}
 
+      <PortabilidadUsb
+        devices={usbDevices}
+        onRefresh={onRefreshUsbDevices}
+        running={usbRunning}
+        result={usbResult}
+        flowYaml={flowYaml}
+        onRun={onCorrerEnUsb}
+      />
+
       <PortabilidadAws status={deviceFarmStatus} run={deviceFarmRun} flowYaml={flowYaml} onRun={onCorrerEnAws} />
+    </div>
+  );
+}
+
+function PortabilidadUsb({ devices, onRefresh, running, result, flowYaml, onRun }: any) {
+  const base = process.env.NEXT_PUBLIC_API_BASE || 'http://localhost:3001';
+  return (
+    <div style={{ marginTop: 32 }}>
+      <h2>Portabilidad en tus dispositivos USB</h2>
+      <p className="muted">
+        Conectá varios teléfonos por USB (con un hub si hace falta) e instala y corre el mismo YAML
+        de arriba en todos al mismo tiempo, para ver si tu app es compatible en cada uno.
+      </p>
+      <div className="url-row">
+        <span className="muted">
+          {devices?.length
+            ? `${devices.length} dispositivo(s) conectado(s): ${devices.map((d: any) => d.model).join(', ')}`
+            : 'No hay ningún dispositivo conectado por USB.'}
+        </span>
+        <button className="secondary" onClick={onRefresh}>Actualizar</button>
+      </div>
+      <button
+        onClick={onRun}
+        disabled={!devices?.length || !flowYaml.trim() || running}
+        style={{ marginTop: 12, marginBottom: 16 }}
+      >
+        {running ? 'Corriendo en los dispositivos conectados…' : `Correr portabilidad en ${devices?.length || 0} dispositivo(s)`}
+      </button>
+      {!flowYaml.trim() && devices?.length > 0 && (
+        <p className="muted" style={{ fontSize: 13 }}>Escribí o generá un YAML arriba primero.</p>
+      )}
+      {result?.available === false && <div className="finding warning">{result.message}</div>}
+      {result?.devices && (
+        <div className="grid" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))' }}>
+          {result.devices.map((d: any, i: number) => (
+            <div key={i} className="stat" style={{ textAlign: 'left' }}>
+              <div className="value" style={{ fontSize: 15 }}>{d.model}</div>
+              <div className="label mono">{d.serial}</div>
+              <span className={`badge ${d.passed ? 'ok' : 'risk'}`} style={{ display: 'inline-block', marginTop: 4 }}>
+                {d.passed ? 'Compatible' : 'No pasó'}
+              </span>
+              {d.error && <div className="muted" style={{ fontSize: 12, marginTop: 4 }}>{d.error}</div>}
+              {d.screenshot ? (
+                <img
+                  src={`${base}${d.screenshot}`}
+                  alt={`Captura en ${d.model}`}
+                  style={{ maxWidth: '100%', borderRadius: 8, marginTop: 8, border: '1px solid var(--border)' }}
+                />
+              ) : (
+                <div className="muted" style={{ fontSize: 12, marginTop: 8 }}>Sin captura disponible</div>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
     </div>
   );
 }
