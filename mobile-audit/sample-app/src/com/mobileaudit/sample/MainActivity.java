@@ -11,6 +11,7 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -22,6 +23,11 @@ import java.util.Map;
  *
  * Flujos de punta a punta pensados para grabar/clasificar con Maestro + Ollama:
  * login, crear usuario, crear producto, comprar producto, cerrar sesión.
+ *
+ * Variante "pesada": misma UI, mismos textos, mismos flujos que la versión normal (el mismo
+ * YAML de Maestro corre igual en las dos) — la única diferencia es que esta consume CPU y
+ * memoria de más a propósito en segundo plano, para poder comparar el rendimiento medido de
+ * una app liviana contra una pesada con el mismo flujo funcional.
  */
 public class MainActivity extends Activity {
 
@@ -43,6 +49,12 @@ public class MainActivity extends Activity {
     private final List<Product> products = new ArrayList<>();
     private String loggedInUser = null;
 
+    // Retenida a propósito (nunca se libera mientras el proceso viva) para inflar la memoria
+    // real del proceso — es justo lo que mide `dumpsys meminfo`/Perfetto, a diferencia de
+    // memoria "de paso" que el recolector de basura limpiaría enseguida.
+    private static final List<byte[]> memoryHog = new ArrayList<>();
+    private static volatile boolean stressRunning = true;
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -51,6 +63,46 @@ public class MainActivity extends Activity {
         products.add(new Product("Remera", "20"));
         showLogin();
         fetchUserData();
+        startResourceStress();
+    }
+
+    /**
+     * Carga de fondo deliberada, solo para comparar rendimiento contra la versión liviana:
+     * - Memoria: suma ~60MB retenidos a lo largo de 30s (1MB cada 500ms).
+     * - CPU: dos hilos calculando SHA-256 en loop infinito mientras la app esté viva.
+     * No toca ninguna pantalla, texto ni flujo — el mismo YAML de Maestro corre idéntico.
+     */
+    private void startResourceStress() {
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    for (int i = 0; i < 60 && stressRunning; i++) {
+                        memoryHog.add(new byte[1024 * 1024]);
+                        Thread.sleep(500);
+                    }
+                } catch (InterruptedException ignored) {
+                }
+            }
+        }).start();
+
+        for (int t = 0; t < 2; t++) {
+            new Thread(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        MessageDigest md = MessageDigest.getInstance("SHA-256");
+                        byte[] buf = new byte[8192];
+                        while (stressRunning) {
+                            md.reset();
+                            md.update(buf);
+                            md.digest();
+                        }
+                    } catch (Exception ignored) {
+                    }
+                }
+            }).start();
+        }
     }
 
     private LinearLayout newScreen() {

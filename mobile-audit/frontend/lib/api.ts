@@ -8,6 +8,26 @@ async function handle(res: Response) {
   return data;
 }
 
+// --- Auth ---
+
+export async function login(email: string, password: string) {
+  const res = await fetch(`${API_BASE}/auth/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email, password }),
+  });
+  return handle(res);
+}
+
+export async function register(email: string, password: string) {
+  const res = await fetch(`${API_BASE}/auth/register`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email, password }),
+  });
+  return handle(res);
+}
+
 export async function uploadApk(file: File) {
   const form = new FormData();
   form.append('file', file);
@@ -15,45 +35,7 @@ export async function uploadApk(file: File) {
   return handle(res);
 }
 
-// --- Portabilidad (Firebase Test Lab) ---
-
-export async function getPortabilityStatus() {
-  const res = await fetch(`${API_BASE}/portability/status`);
-  return handle(res);
-}
-
-export async function getPortabilityDevices() {
-  const res = await fetch(`${API_BASE}/portability/devices`);
-  return handle(res);
-}
-
-export async function runPortabilityTest(apkId: string, devices?: { model: string; version: string }[]) {
-  const res = await fetch(`${API_BASE}/portability/apk/${apkId}`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ devices }),
-  });
-  return handle(res);
-}
-
-export async function getPortabilityStatic(apkId: string) {
-  const res = await fetch(`${API_BASE}/portability/apk/${apkId}/static`);
-  return handle(res);
-}
-
-// --- Rendimiento (Perfetto) ---
-
-export async function getPerformanceStatus() {
-  const res = await fetch(`${API_BASE}/performance/status`);
-  return handle(res);
-}
-
-export async function runPerformanceTest(apkId: string, durationSeconds = 10) {
-  const res = await fetch(`${API_BASE}/performance/apk/${apkId}?duration=${durationSeconds}`);
-  return handle(res);
-}
-
-// --- Funcional (Maestro) ---
+// --- Funcional (Maestro) + rendimiento tied al mismo flujo ---
 
 export async function getFunctionalStatus() {
   const res = await fetch(`${API_BASE}/functional-test/status`);
@@ -69,22 +51,7 @@ export async function runFunctionalTest(apkId: string, flowYaml?: string) {
   return handle(res);
 }
 
-export async function startRecording(apkId: string) {
-  const res = await fetch(`${API_BASE}/functional-test/apk/${apkId}/record`, { method: 'POST' });
-  return handle(res);
-}
-
-export async function getRecording(recordingId: string) {
-  const res = await fetch(`${API_BASE}/functional-test/record/${recordingId}`);
-  return handle(res);
-}
-
-export async function stopRecording(recordingId: string) {
-  const res = await fetch(`${API_BASE}/functional-test/record/${recordingId}/stop`, { method: 'POST' });
-  return handle(res);
-}
-
-// --- AWS Device Farm (4 dispositivos reales) ---
+// --- Portabilidad en 3 dispositivos reales (AWS Device Farm) ---
 
 export async function getDeviceFarmStatus() {
   const res = await fetch(`${API_BASE}/device-farm/status`);

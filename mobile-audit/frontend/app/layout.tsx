@@ -2,8 +2,8 @@ import './globals.css';
 import type { ReactNode } from 'react';
 
 export const metadata = {
-  title: 'Mobile Audit — Firebase Test Lab, Perfetto y Maestro',
-  description: 'Analiza APKs: portabilidad (Firebase Test Lab), rendimiento (Perfetto) y funcionalidad (Maestro).',
+  title: 'Mobile Audit — Maestro, Perfetto y AWS Device Farm',
+  description: 'Analiza APKs: funcionalidad y rendimiento real (Maestro + Perfetto) y portabilidad en 3 dispositivos reales (AWS Device Farm).',
 };
 
 export default function RootLayout({ children }: { children: ReactNode }) {

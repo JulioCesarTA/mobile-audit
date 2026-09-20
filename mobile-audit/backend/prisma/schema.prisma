@@ -1,0 +1,87 @@
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+model User {
+  id           String   @id @default(uuid())
+  email        String   @unique
+  passwordHash String   @map("password_hash")
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  yamlFlows       YamlFlow[]
+  testRuns        TestRun[]
+  portabilityRuns PortabilityRun[]
+
+  @@map("users")
+}
+
+model YamlFlow {
+  id         String   @id @default(uuid())
+  userId     String   @map("user_id")
+  appPackage String   @map("app_package")
+  content    String
+  createdAt  DateTime @default(now()) @map("created_at")
+
+  user            User             @relation(fields: [userId], references: [id])
+  testRuns        TestRun[]
+  portabilityRuns PortabilityRun[]
+
+  @@map("yaml_flows")
+}
+
+model TestRun {
+  id            String   @id @default(uuid())
+  userId        String   @map("user_id")
+  yamlFlowId    String   @map("yaml_flow_id")
+  passed        Boolean
+  summary       String?
+  screenshotUrl String?  @map("screenshot_url")
+  startupMs     Int?     @map("startup_ms")
+  cpuMs         Int?     @map("cpu_ms")
+  memoryPeakMb  Decimal? @map("memory_peak_mb")
+  memoryFinalMb Decimal? @map("memory_final_mb")
+  batteryBefore Int?     @map("battery_before")
+  batteryAfter  Int?     @map("battery_after")
+  jankPercent   Decimal? @map("jank_percent")
+  createdAt     DateTime @default(now()) @map("created_at")
+
+  user     User     @relation(fields: [userId], references: [id])
+  yamlFlow YamlFlow @relation(fields: [yamlFlowId], references: [id])
+
+  @@map("test_runs")
+}
+
+model PortabilityRun {
+  id         String   @id @default(uuid())
+  userId     String   @map("user_id")
+  yamlFlowId String   @map("yaml_flow_id")
+  awsRunArn  String   @map("aws_run_arn")
+  consoleUrl String   @map("console_url")
+  createdAt  DateTime @default(now()) @map("created_at")
+
+  user     User                @relation(fields: [userId], references: [id])
+  yamlFlow YamlFlow            @relation(fields: [yamlFlowId], references: [id])
+  devices  PortabilityDevice[]
+
+  @@map("portability_runs")
+}
+
+model PortabilityDevice {
+  id               String   @id @default(uuid())
+  portabilityRunId String   @map("portability_run_id")
+  deviceName       String   @map("device_name")
+  tier             String
+  osVersion        String   @map("os_version")
+  result           String
+  deviceMinutes    Decimal? @map("device_minutes")
+  screenshotUrl    String?  @map("screenshot_url")
+
+  portabilityRun PortabilityRun @relation(fields: [portabilityRunId], references: [id])
+
+  @@map("portability_devices")
+}

@@ -159,6 +159,25 @@ textarea {
   font-size: 13px;
 }
 
+input[type='text'], input[type='email'], input[type='password'], input[type='number'] {
+  width: 100%;
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  color: var(--text);
+  padding: 10px;
+  font-family: inherit;
+  font-size: 14px;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 14px;
+}
+.field label { font-size: 13px; color: var(--muted); }
+
 .error-box {
   background: rgba(255,92,92,0.1);
   border: 1px solid rgba(255,92,92,0.3);

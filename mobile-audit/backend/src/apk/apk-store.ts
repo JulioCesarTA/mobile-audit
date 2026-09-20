@@ -1,7 +1,3 @@
-// Almacén en memoria de los APKs analizados durante la sesión del servidor.
-// Para producción real esto se reemplaza por una base de datos (Postgres/SQLite),
-// pero para correr y probar el flujo completo alcanza con memoria de proceso.
-
 export interface ParsedApk {
   id: string;
   filePath: string;
