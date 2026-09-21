@@ -14,6 +14,11 @@ import {
   runDeviceFarm,
   getDeviceFarmRun,
   getDeviceFarmRunDevices,
+  getMobSfStatus,
+  runMobSfScan,
+  getMobSfPdfUrl,
+  getMobSfJsonUrl,
+  getMobSfMarkdownUrl,
 } from '@/lib/api';
 
 export default function Home() {
@@ -22,8 +27,17 @@ export default function Home() {
   const [apk, setApk] = useState<any>(null);
   const [error, setError] = useState<string | null>(null);
   const [userEmail, setUserEmail] = useState<string | null>(null);
-  const [activeTab, setActiveTab] = useState<'funcional' | 'usb' | 'aws'>('funcional');
 
+  // Main Category: Static Security (MobSF) vs Dynamic/Performance/Portability
+  const [mainCategory, setMainCategory] = useState<'mobsf' | 'dinamico'>('mobsf');
+
+  // MobSF State
+  const [mobsfStatus, setMobsfStatus] = useState<any>(null);
+  const [mobsfReport, setMobsfReport] = useState<any>(null);
+  const [mobsfScanning, setMobsfScanning] = useState(false);
+
+  // Dynamic / Testing State
+  const [activeTab, setActiveTab] = useState<'funcional' | 'usb' | 'aws'>('funcional');
   const [funcionalStatus, setFuncionalStatus] = useState<any>(null);
   const [funcionalResult, setFuncionalResult] = useState<any>(null);
   const [funcionalRunning, setFuncionalRunning] = useState(false);
@@ -48,6 +62,7 @@ export default function Home() {
   }
 
   useEffect(() => {
+    getMobSfStatus().then(setMobsfStatus).catch(() => {});
     getFunctionalStatus().then(setFuncionalStatus).catch(() => {});
     getDeviceFarmStatus()
       .then((s) => {
@@ -78,15 +93,33 @@ export default function Home() {
     setUploading(true);
     setError(null);
     setApk(null);
+    setMobsfReport(null);
     setFuncionalResult(null);
     setDeviceFarmRun(null);
     try {
       const result = await uploadApk(file);
       setApk(result);
+      // Auto-trigger MobSF analysis upon upload for quick results
+      startMobSfScan(result.id);
     } catch (err: any) {
       setError(err.message || 'Error al subir el APK. ¿Está el backend corriendo en el puerto 3001?');
     } finally {
       setUploading(false);
+    }
+  }
+
+  async function startMobSfScan(apkIdToScan?: string) {
+    const targetId = apkIdToScan || apk?.id;
+    if (!targetId) return;
+    setMobsfScanning(true);
+    setError(null);
+    try {
+      const report = await runMobSfScan(targetId);
+      setMobsfReport(report);
+    } catch (err: any) {
+      setError(err.message || 'Error al ejecutar análisis estático con MobSF.');
+    } finally {
+      setMobsfScanning(false);
     }
   }
 
@@ -192,13 +225,13 @@ export default function Home() {
         <div className="hero">
           <div className="hero-tag">
             <span className="status-dot pulsing" style={{ background: 'var(--accent)' }}></span>
-            Suite de Pruebas Móviles Automatizadas
+            Suite de Auditoría Integral Mobile
           </div>
           <h1 className="hero-title">
-            Auditoría de Rendimiento, Funcionalidad & Portabilidad
+            Seguridad Estática (MobSF) & Pruebas Dinámicas
           </h1>
           <p className="subtitle">
-            Instala y ejecuta flujos interactivos con <strong>Maestro</strong>, extrae métricas de hardware en tiempo real con <strong>Perfetto</strong> y valida la compatibilidad en dispositivos USB locales y en <strong>AWS Device Farm</strong>.
+            Audita vulnerabilidades, permisos y secretos con <strong>MobSF</strong>, ejecuta flujos con <strong>Maestro</strong>, mide rendimiento real con <strong>Perfetto</strong> y valida portabilidad en <strong>dispositivos USB y AWS Device Farm</strong>.
           </p>
         </div>
 
@@ -230,7 +263,7 @@ export default function Home() {
                 </svg>
               </div>
               <div className="dropzone-text">
-                {uploading ? 'Cargando y analizando manifiesto del APK...' : 'Arrastra tu archivo .apk aquí o haz clic para explorar'}
+                {uploading ? 'Cargando y analizando estructura del APK...' : 'Arrastra tu archivo .apk aquí o haz clic para explorar'}
               </div>
               <div className="dropzone-subtext">
                 Formatos compatibles: .apk compilados de Android (Debug / Release)
@@ -251,7 +284,7 @@ export default function Home() {
                   <div className="apk-meta">
                     <span>Tamaño: <strong>{(apk.sizeBytes / (1024 * 1024)).toFixed(2)} MB</strong></span>
                     <span>•</span>
-                    <span>Subido con éxito</span>
+                    <span>APK analizado correctamente</span>
                   </div>
                 </div>
               </div>
@@ -284,87 +317,625 @@ export default function Home() {
             <div className="card-header">
               <div className="card-title-group">
                 <span className="card-step-badge">2</span>
-                <h2>Módulo de Ejecución y Diagnóstico</h2>
+                <h2>Panel de Auditoría y Diagnóstico</h2>
               </div>
             </div>
 
-            {/* Segmented Tabs */}
-            <div className="tabs-segmented">
+            {/* TOP-LEVEL CATEGORY SWITCHER */}
+            <div className="tabs-segmented" style={{ marginBottom: 26, background: 'rgba(11, 18, 33, 0.9)' }}>
               <button
                 type="button"
-                className={`tab-btn ${activeTab === 'funcional' ? 'active' : ''}`}
-                onClick={() => setActiveTab('funcional')}
+                className={`tab-btn ${mainCategory === 'mobsf' ? 'active' : ''}`}
+                onClick={() => setMainCategory('mobsf')}
+                style={{ fontSize: 14.5, padding: '12px 20px' }}
               >
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                  <path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z"/>
-                  <polyline points="14 2 14 8 20 8"/>
-                  <path d="m9 15 2 2 4-4"/>
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                  <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+                  <path d="m9 12 2 2 4-4"/>
                 </svg>
-                Maestro + Rendimiento Real
+                1. Análisis Estático de Seguridad (MobSF)
               </button>
 
               <button
                 type="button"
-                className={`tab-btn ${activeTab === 'usb' ? 'active' : ''}`}
-                onClick={() => setActiveTab('usb')}
+                className={`tab-btn ${mainCategory === 'dinamico' ? 'active' : ''}`}
+                onClick={() => setMainCategory('dinamico')}
+                style={{ fontSize: 14.5, padding: '12px 20px' }}
               >
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                  <path d="M12 2v20M8 5l4-3 4 3M4 11h16M7 11v6M17 11v6"/>
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                  <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>
                 </svg>
-                Portabilidad USB ({usbDevices.length})
-              </button>
-
-              <button
-                type="button"
-                className={`tab-btn ${activeTab === 'aws' ? 'active' : ''}`}
-                onClick={() => setActiveTab('aws')}
-              >
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                  <path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/>
-                </svg>
-                AWS Device Farm
+                2. Pruebas Dinámicas, Rendimiento & Portabilidad
               </button>
             </div>
 
-            {/* Tab 1: Functional + Performance */}
-            {activeTab === 'funcional' && (
-              <FuncionalTab
-                status={funcionalStatus}
-                result={funcionalResult}
-                running={funcionalRunning}
-                flowYaml={flowYaml}
-                onFlowYamlChange={setFlowYaml}
-                onRun={runFuncional}
+            {/* SECTION 1: MOB SF STATIC ANALYSIS */}
+            {mainCategory === 'mobsf' && (
+              <MobSfView
+                apk={apk}
+                status={mobsfStatus}
+                report={mobsfReport}
+                scanning={mobsfScanning}
+                onRunScan={() => startMobSfScan()}
               />
             )}
 
-            {/* Tab 2: USB Multi-device */}
-            {activeTab === 'usb' && (
-              <PortabilidadUsbTab
-                devices={usbDevices}
-                onRefresh={refreshUsbDevices}
-                refreshing={refreshingUsb}
-                running={usbRunning}
-                result={usbResult}
-                flowYaml={flowYaml}
-                onRun={correrEnUsb}
-              />
-            )}
+            {/* SECTION 2: DYNAMIC / PERFORMANCE / PORTABILITY (PRESERVED IN FULL) */}
+            {mainCategory === 'dinamico' && (
+              <div>
+                {/* Secondary Segmented Tabs for Dynamic Suite */}
+                <div className="tabs-segmented">
+                  <button
+                    type="button"
+                    className={`tab-btn ${activeTab === 'funcional' ? 'active' : ''}`}
+                    onClick={() => setActiveTab('funcional')}
+                  >
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                      <path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z"/>
+                      <polyline points="14 2 14 8 20 8"/>
+                      <path d="m9 15 2 2 4-4"/>
+                    </svg>
+                    Maestro + Rendimiento Real
+                  </button>
 
-            {/* Tab 3: AWS Device Farm */}
-            {activeTab === 'aws' && (
-              <PortabilidadAwsTab
-                status={deviceFarmStatus}
-                run={deviceFarmRun}
-                flowYaml={flowYaml}
-                devices={deviceFarmDevices}
-                devicesLoading={deviceFarmDevicesLoading}
-                onRun={correrEnAws}
-              />
+                  <button
+                    type="button"
+                    className={`tab-btn ${activeTab === 'usb' ? 'active' : ''}`}
+                    onClick={() => setActiveTab('usb')}
+                  >
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                      <path d="M12 2v20M8 5l4-3 4 3M4 11h16M7 11v6M17 11v6"/>
+                    </svg>
+                    Portabilidad USB ({usbDevices.length})
+                  </button>
+
+                  <button
+                    type="button"
+                    className={`tab-btn ${activeTab === 'aws' ? 'active' : ''}`}
+                    onClick={() => setActiveTab('aws')}
+                  >
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                      <path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/>
+                    </svg>
+                    AWS Device Farm
+                  </button>
+                </div>
+
+                {activeTab === 'funcional' && (
+                  <FuncionalTab
+                    status={funcionalStatus}
+                    result={funcionalResult}
+                    running={funcionalRunning}
+                    flowYaml={flowYaml}
+                    onFlowYamlChange={setFlowYaml}
+                    onRun={runFuncional}
+                  />
+                )}
+
+                {activeTab === 'usb' && (
+                  <PortabilidadUsbTab
+                    devices={usbDevices}
+                    onRefresh={refreshUsbDevices}
+                    refreshing={refreshingUsb}
+                    running={usbRunning}
+                    result={usbResult}
+                    flowYaml={flowYaml}
+                    onRun={correrEnUsb}
+                  />
+                )}
+
+                {activeTab === 'aws' && (
+                  <PortabilidadAwsTab
+                    status={deviceFarmStatus}
+                    run={deviceFarmRun}
+                    flowYaml={flowYaml}
+                    devices={deviceFarmDevices}
+                    devicesLoading={deviceFarmDevicesLoading}
+                    onRun={correrEnAws}
+                  />
+                )}
+              </div>
             )}
           </div>
         )}
       </main>
+    </div>
+  );
+}
+
+// ============================================================================
+// MOB SF STATIC SECURITY VIEW COMPONENT
+// ============================================================================
+
+function MobSfView({ apk, status, report, scanning, onRunScan }: any) {
+  const [subTab, setSubTab] = useState<'findings' | 'permissions' | 'components' | 'network'>('findings');
+  const [sevFilter, setSevFilter] = useState<string>('all');
+
+  const pdfUrl = apk ? getMobSfPdfUrl(apk.id) : '#';
+  const jsonUrl = apk ? getMobSfJsonUrl(apk.id) : '#';
+  const mdUrl = apk ? getMobSfMarkdownUrl(apk.id) : '#';
+
+  const scoreColor = !report
+    ? 'var(--accent)'
+    : report.securityScore >= 80
+    ? 'var(--ok)'
+    : report.securityScore >= 65
+    ? 'var(--warning)'
+    : 'var(--risk)';
+
+  const filteredFindings = report?.findings?.filter((f: any) => {
+    if (sevFilter === 'all') return true;
+    return f.severity === sevFilter;
+  }) || [];
+
+  return (
+    <div>
+      {/* Header Info & Scan Trigger */}
+      <div className="flex-row-between" style={{ marginBottom: 20, flexWrap: 'wrap', gap: 12 }}>
+        <div>
+          <p className="muted" style={{ margin: 0 }}>
+            Análisis estático automatizado de seguridad de código, manifiesto, permisos, secretos y certificados.
+          </p>
+          <div style={{ marginTop: 6, display: 'flex', alignItems: 'center', gap: 8 }}>
+            <span
+              className="status-dot pulsing"
+              style={{ background: status?.available ? 'var(--ok)' : 'var(--info)' }}
+            />
+            <span style={{ fontSize: 12, color: 'var(--muted)' }}>
+              {status?.available
+                ? `MobSF Server activo (${status.url})`
+                : 'Motor de auditoría estática integrado listo'}
+            </span>
+          </div>
+        </div>
+
+        <button onClick={onRunScan} disabled={scanning} style={{ minWidth: 200 }}>
+          {scanning ? (
+            <>
+              <span className="status-dot pulsing" style={{ background: '#fff' }} />
+              Analizando APK con MobSF...
+            </>
+          ) : (
+            <>
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/>
+                <path d="M3 3v5h5"/>
+                <path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/>
+                <path d="M16 21h5v-5"/>
+              </svg>
+              {report ? 'Volver a Analizar' : 'Iniciar Análisis MobSF'}
+            </>
+          )}
+        </button>
+      </div>
+
+      {/* Loading state */}
+      {scanning && (
+        <div className="finding info" style={{ padding: '20px', textAlign: 'center', display: 'block' }}>
+          <div className="status-dot pulsing" style={{ background: 'var(--accent)', width: 12, height: 12, margin: '0 auto 10px' }} />
+          <div style={{ fontWeight: 700, fontSize: 15 }}>Descompilando e Inspeccionando APK...</div>
+          <div className="muted" style={{ marginTop: 4 }}>
+            Extrayendo árbol de manifiesto, desensamblando clases DEX, verificando permisos peligrosos y buscando secretos en código.
+          </div>
+        </div>
+      )}
+
+      {/* Report Loaded */}
+      {report && !scanning && (
+        <div>
+          {/* Hero Score Card */}
+          <div className="mobsf-hero-score-card">
+            <div className="score-display-group">
+              <div className="score-badge-circle" style={{ borderColor: scoreColor }}>
+                <div className="score-val" style={{ color: scoreColor }}>
+                  {report.securityScore}
+                </div>
+                <div className="score-scale">Score / 100</div>
+              </div>
+
+              <div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 4 }}>
+                  <h3 style={{ fontSize: 20, fontWeight: 800, margin: 0, color: '#fff' }}>
+                    {report.appName}
+                  </h3>
+                  <span
+                    className="grade-pill"
+                    style={{
+                      background: `rgba(${report.securityScore >= 80 ? '16, 185, 129' : report.securityScore >= 65 ? '251, 191, 36' : '244, 63, 94'}, 0.15)`,
+                      color: scoreColor,
+                      border: `1px solid ${scoreColor}`,
+                    }}
+                  >
+                    Grado {report.grade}
+                  </span>
+                </div>
+                <div className="mono muted" style={{ fontSize: 13 }}>
+                  {report.packageName} • v{report.versionName} (Build {report.versionCode})
+                </div>
+                <div style={{ display: 'flex', gap: 12, marginTop: 8, fontSize: 12, color: 'var(--text-dim)' }}>
+                  <span>Riesgo Global: <strong style={{ color: scoreColor }}>{report.riskLevel}</strong></span>
+                  <span>•</span>
+                  <span>Motor: <strong>{report.engine === 'mobsf_server' ? 'MobSF Server Docker' : 'Motor Estático Nativo'}</strong></span>
+                </div>
+              </div>
+            </div>
+
+            {/* Export Toolbar */}
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8, minWidth: 200 }}>
+              <div style={{ fontSize: 11, fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.05em', color: 'var(--muted)' }}>
+                Exportar Auditoría
+              </div>
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                <a href={pdfUrl} target="_blank" rel="noreferrer" className="export-btn" download>
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                    <path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z"/>
+                    <polyline points="14 2 14 8 20 8"/>
+                    <line x1="12" y1="18" x2="12" y2="12"/>
+                    <line x1="9" y1="15" x2="12" y2="18"/>
+                    <line x1="15" y1="15" x2="12" y2="18"/>
+                  </svg>
+                  Descargar PDF
+                </a>
+                <a href={jsonUrl} target="_blank" rel="noreferrer" className="export-btn" download>
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                    <polyline points="16 18 22 12 16 6"/>
+                    <polyline points="8 6 2 12 8 18"/>
+                  </svg>
+                  Exportar JSON
+                </a>
+                <a href={mdUrl} target="_blank" rel="noreferrer" className="export-btn" download>
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                    <path d="M4 4h16c1.1 0 2 .9 2 2v12c0 1.1-.9 2-2 2H4c-1.1 0-2-.9-2-2V6c0-1.1.9-2 2-2z"/>
+                    <polyline points="7 15 9 9 11 15"/>
+                    <polyline points="13 15 15 9 17 15"/>
+                  </svg>
+                  Markdown
+                </a>
+              </div>
+            </div>
+          </div>
+
+          {/* Engine Notice if local fallback */}
+          {report.engineNotice && (
+            <div className="finding info" style={{ marginBottom: 20, fontSize: 13 }}>
+              <span>💡 {report.engineNotice}</span>
+            </div>
+          )}
+
+          {/* STATISTICAL NUMBERS GRID (Big KPI Metrics) */}
+          <div style={{ marginBottom: 24 }}>
+            <h3 style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 14 }}>
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                <line x1="18" y1="20" x2="18" y2="10"/>
+                <line x1="12" y1="20" x2="12" y2="4"/>
+                <line x1="6" y1="20" x2="6" y2="14"/>
+              </svg>
+              Estadísticas Cuantitativas del Análisis
+            </h3>
+
+            <div className="grid" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))' }}>
+              {/* High / Critical */}
+              <div className="stat-card" style={{ borderColor: report.stats.high > 0 ? 'rgba(244, 63, 94, 0.4)' : undefined }}>
+                <div className="stat-icon-wrapper" style={{ background: 'rgba(244, 63, 94, 0.15)', color: 'var(--risk)' }}>
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                    <circle cx="12" cy="12" r="10"/>
+                    <line x1="12" y1="8" x2="12" y2="12"/>
+                    <line x1="12" y1="16" x2="12.01" y2="16"/>
+                  </svg>
+                </div>
+                <div className="value" style={{ color: report.stats.high > 0 ? 'var(--risk)' : '#fff' }}>
+                  {report.stats.high}
+                </div>
+                <div className="label">Vulnerabilidades Altas</div>
+                <div className="subnote">Riesgo crítico / severo</div>
+              </div>
+
+              {/* Medium */}
+              <div className="stat-card">
+                <div className="stat-icon-wrapper" style={{ background: 'rgba(251, 191, 36, 0.15)', color: 'var(--warning)' }}>
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                    <path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/>
+                  </svg>
+                </div>
+                <div className="value" style={{ color: report.stats.medium > 0 ? 'var(--warning)' : '#fff' }}>
+                  {report.stats.medium}
+                </div>
+                <div className="label">Vulnerabilidades Medias</div>
+                <div className="subnote">Requieren revisión</div>
+              </div>
+
+              {/* Low / Info */}
+              <div className="stat-card">
+                <div className="stat-icon-wrapper" style={{ background: 'rgba(56, 189, 248, 0.15)', color: 'var(--info)' }}>
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                    <circle cx="12" cy="12" r="10"/>
+                    <line x1="12" y1="16" x2="12" y2="12"/>
+                    <line x1="12" y1="8" x2="12.01" y2="8"/>
+                  </svg>
+                </div>
+                <div className="value">
+                  {report.stats.low + report.stats.info}
+                </div>
+                <div className="label">Bajas / Informativas</div>
+                <div className="subnote">{report.stats.low} bajas · {report.stats.info} info</div>
+              </div>
+
+              {/* Dangerous Permissions */}
+              <div className="stat-card">
+                <div className="stat-icon-wrapper" style={{ background: 'rgba(239, 68, 68, 0.12)', color: '#f87171' }}>
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                    <rect width="18" height="11" x="3" y="11" rx="2" ry="2"/>
+                    <path d="M7 11V7a5 5 0 0 1 10 0v4"/>
+                  </svg>
+                </div>
+                <div className="value">
+                  {report.stats.dangerousPermissions}
+                  <span style={{ fontSize: 13, color: 'var(--muted)', fontWeight: 500 }}> / {report.stats.totalPermissions}</span>
+                </div>
+                <div className="label">Permisos Peligrosos</div>
+                <div className="subnote">Acceso sensible a hardware</div>
+              </div>
+
+              {/* Exported Components */}
+              <div className="stat-card">
+                <div className="stat-icon-wrapper" style={{ background: 'rgba(168, 85, 247, 0.15)', color: '#c084fc' }}>
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                    <rect width="14" height="20" x="5" y="2" rx="2" ry="2"/>
+                    <path d="M12 18h.01"/>
+                  </svg>
+                </div>
+                <div className="value">
+                  {report.stats.exportedComponents}
+                  <span style={{ fontSize: 13, color: 'var(--muted)', fontWeight: 500 }}> / {report.stats.totalComponents}</span>
+                </div>
+                <div className="label">Componentes Exportados</div>
+                <div className="subnote">Superficie de ataque IPC</div>
+              </div>
+
+              {/* Insecure Endpoints / Secrets */}
+              <div className="stat-card">
+                <div className="stat-icon-wrapper" style={{ background: 'rgba(245, 158, 11, 0.15)', color: '#fbbf24' }}>
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                    <path d="m15.5 7.5 2.3 2.3a1 1 0 0 0 1.4 0l2.1-2.1a1 1 0 0 0 0-1.4L19 4"/>
+                    <path d="m21 2-9.6 9.6"/>
+                    <circle cx="7.5" cy="15.5" r="5.5"/>
+                  </svg>
+                </div>
+                <div className="value">
+                  {report.stats.secretsCount + report.stats.insecureUrlsCount}
+                </div>
+                <div className="label">Secretos / URLs HTTP</div>
+                <div className="subnote">{report.stats.secretsCount} claves · {report.stats.insecureUrlsCount} URLs no-TLS</div>
+              </div>
+            </div>
+          </div>
+
+          {/* INNER DETAIL TABS */}
+          <div className="tabs-segmented" style={{ background: 'var(--panel-sub)', marginBottom: 18 }}>
+            <button
+              type="button"
+              className={`tab-btn ${subTab === 'findings' ? 'active' : ''}`}
+              onClick={() => setSubTab('findings')}
+            >
+              🚨 Hallazgos y Vulnerabilidades ({report.findings.length})
+            </button>
+            <button
+              type="button"
+              className={`tab-btn ${subTab === 'permissions' ? 'active' : ''}`}
+              onClick={() => setSubTab('permissions')}
+            >
+              🔒 Permisos Android ({report.permissions.length})
+            </button>
+            <button
+              type="button"
+              className={`tab-btn ${subTab === 'components' ? 'active' : ''}`}
+              onClick={() => setSubTab('components')}
+            >
+              📱 Superficie de Componentes ({report.stats.totalComponents})
+            </button>
+            <button
+              type="button"
+              className={`tab-btn ${subTab === 'network' ? 'active' : ''}`}
+              onClick={() => setSubTab('network')}
+            >
+              🌐 Red, Secretos & Trackers ({report.urls.length + report.secrets.length})
+            </button>
+          </div>
+
+          {/* SUB-TAB 1: FINDINGS */}
+          {subTab === 'findings' && (
+            <div>
+              {/* Filter Pills */}
+              <div style={{ display: 'flex', gap: 8, marginBottom: 14, flexWrap: 'wrap' }}>
+                {['all', 'high', 'medium', 'low', 'info'].map((sev) => (
+                  <button
+                    key={sev}
+                    type="button"
+                    className="quick-tag"
+                    onClick={() => setSevFilter(sev)}
+                    style={{
+                      background: sevFilter === sev ? 'var(--panel-card-hover)' : undefined,
+                      borderColor: sevFilter === sev ? 'var(--accent)' : undefined,
+                      color: sevFilter === sev ? '#fff' : undefined,
+                      padding: '5px 12px',
+                    }}
+                  >
+                    {sev === 'all' ? `Todos (${report.findings.length})` : `${sev.toUpperCase()} (${report.findings.filter((f: any) => f.severity === sev).length})`}
+                  </button>
+                ))}
+              </div>
+
+              {filteredFindings.length === 0 ? (
+                <div className="finding ok">
+                  <span>No se encontraron vulnerabilidades en esta categoría.</span>
+                </div>
+              ) : (
+                filteredFindings.map((f: any, idx: number) => (
+                  <div key={idx} className={`finding-card ${f.severity}`}>
+                    <div className="flex-row-between" style={{ marginBottom: 6 }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                        <span className={`badge ${f.severity}`}>{f.severity}</span>
+                        <span style={{ fontSize: 14, fontWeight: 700, color: '#fff' }}>{f.title}</span>
+                      </div>
+                      <div style={{ display: 'flex', gap: 8, fontSize: 11, color: 'var(--muted)' }}>
+                        {f.cwe && <span className="mono">{f.cwe}</span>}
+                        {f.cvss && <span>CVSS: <strong>{f.cvss}</strong></span>}
+                      </div>
+                    </div>
+                    <div style={{ fontSize: 12, color: 'var(--muted)', marginBottom: 6 }}>
+                      Categoría: <strong>{f.category}</strong>
+                    </div>
+                    <p style={{ fontSize: 13, color: 'var(--text-dim)', margin: '0 0 6px' }}>
+                      {f.description}
+                    </p>
+                    {f.recommendation && (
+                      <div className="finding-rec-box">
+                        <strong>Recomendación de Seguridad:</strong> {f.recommendation}
+                      </div>
+                    )}
+                  </div>
+                ))
+              )}
+            </div>
+          )}
+
+          {/* SUB-TAB 2: PERMISSIONS */}
+          {subTab === 'permissions' && (
+            <div style={{ overflowX: 'auto', background: 'var(--panel-card)', borderRadius: 'var(--radius-md)', border: '1px solid var(--border)' }}>
+              <table className="data-table">
+                <thead>
+                  <tr>
+                    <th>Estado</th>
+                    <th>Permiso Declarado</th>
+                    <th>Finalidad / Tipo</th>
+                    <th>Descripción de Privilegio</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {report.permissions.map((p: any, idx: number) => (
+                    <tr key={idx}>
+                      <td>
+                        <span className={`badge ${p.status === 'dangerous' ? 'risk' : 'ok'}`}>
+                          {p.status === 'dangerous' ? 'Peligroso' : 'Normal'}
+                        </span>
+                      </td>
+                      <td className="mono" style={{ fontSize: 12, fontWeight: 600 }}>{p.name}</td>
+                      <td>{p.info}</td>
+                      <td style={{ color: 'var(--muted)', fontSize: 12.5 }}>{p.description}</td>
+                    </tr>
+                  ))}
+                  {report.permissions.length === 0 && (
+                    <tr>
+                      <td colSpan={4} style={{ textAlign: 'center', padding: 20, color: 'var(--muted)' }}>
+                        No se declararon permisos en el manifiesto.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          )}
+
+          {/* SUB-TAB 3: COMPONENTS */}
+          {subTab === 'components' && (
+            <div>
+              <div className="grid" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', marginBottom: 16 }}>
+                <div className="stat-card">
+                  <div className="value">{report.stats.activities.total}</div>
+                  <div className="label">Actividades Totales</div>
+                  <div className="subnote">{report.stats.activities.exported} exportadas</div>
+                </div>
+                <div className="stat-card">
+                  <div className="value">{report.stats.services.total}</div>
+                  <div className="label">Servicios</div>
+                  <div className="subnote">{report.stats.services.exported} exportados</div>
+                </div>
+                <div className="stat-card">
+                  <div className="value">{report.stats.receivers.total}</div>
+                  <div className="label">Broadcast Receivers</div>
+                  <div className="subnote">{report.stats.receivers.exported} exportados</div>
+                </div>
+                <div className="stat-card">
+                  <div className="value">{report.stats.providers.total}</div>
+                  <div className="label">Content Providers</div>
+                  <div className="subnote">{report.stats.providers.exported} exportados</div>
+                </div>
+              </div>
+
+              <div style={{ background: 'var(--panel-card)', padding: 18, borderRadius: 'var(--radius-md)', border: '1px solid var(--border)' }}>
+                <h4 style={{ margin: '0 0 12px', fontSize: 14 }}>Actividades Registradas ({report.components.activities.length})</h4>
+                {report.components.activities.map((act: string, idx: number) => {
+                  const isExported = report.components.exportedActivities.includes(act);
+                  return (
+                    <div key={idx} className="flex-row-between" style={{ padding: '8px 0', borderBottom: '1px solid var(--border-subtle)' }}>
+                      <span className="mono" style={{ fontSize: 12.5 }}>{act}</span>
+                      <span className={`badge ${isExported ? 'warning' : 'info'}`} style={{ fontSize: 10 }}>
+                        {isExported ? 'Exportada (Pública)' : 'Privada'}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {/* SUB-TAB 4: NETWORK & SECRETS */}
+          {subTab === 'network' && (
+            <div>
+              {/* Secrets */}
+              <div style={{ background: 'var(--panel-card)', padding: 18, borderRadius: 'var(--radius-md)', border: '1px solid var(--border)', marginBottom: 16 }}>
+                <h4 style={{ margin: '0 0 10px', fontSize: 14, display: 'flex', alignItems: 'center', gap: 8 }}>
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                    <rect width="18" height="11" x="3" y="11" rx="2" ry="2"/>
+                    <path d="M7 11V7a5 5 0 0 1 10 0v4"/>
+                  </svg>
+                  Secretos & Llaves Descubiertas en Binario ({report.secrets.length})
+                </h4>
+                {report.secrets.length === 0 ? (
+                  <p className="muted" style={{ margin: 0 }}>No se descubrieron llaves de API o tokens expuestos en texto plano.</p>
+                ) : (
+                  report.secrets.map((sec: string, idx: number) => (
+                    <div key={idx} className="finding risk" style={{ margin: '6px 0', padding: '8px 12px' }}>
+                      <span className="mono" style={{ fontSize: 12 }}>{sec}</span>
+                    </div>
+                  ))
+                )}
+              </div>
+
+              {/* Endpoints */}
+              <div style={{ background: 'var(--panel-card)', padding: 18, borderRadius: 'var(--radius-md)', border: '1px solid var(--border)', marginBottom: 16 }}>
+                <h4 style={{ margin: '0 0 10px', fontSize: 14 }}>URLs y Dominios Encontrados ({report.urls.length})</h4>
+                <div style={{ maxHeight: 240, overflowY: 'auto' }}>
+                  {report.urls.map((u: any, idx: number) => (
+                    <div key={idx} className="flex-row-between" style={{ padding: '6px 0', borderBottom: '1px solid var(--border-subtle)', fontSize: 12.5 }}>
+                      <span className="mono" style={{ color: u.isHttp ? 'var(--risk)' : 'var(--text-dim)', wordBreak: 'break-all' }}>
+                        {u.url}
+                      </span>
+                      <span className={`badge ${u.isHttp ? 'risk' : 'ok'}`} style={{ fontSize: 9 }}>
+                        {u.isHttp ? 'HTTP Inseguro' : 'HTTPS'}
+                      </span>
+                    </div>
+                  ))}
+                  {report.urls.length === 0 && <p className="muted" style={{ margin: 0 }}>Sin URLs embebidas.</p>}
+                </div>
+              </div>
+
+              {/* Trackers */}
+              <div style={{ background: 'var(--panel-card)', padding: 18, borderRadius: 'var(--radius-md)', border: '1px solid var(--border)' }}>
+                <h4 style={{ margin: '0 0 10px', fontSize: 14 }}>Rastreadores y SDKs de Terceros ({report.trackers.length})</h4>
+                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                  {report.trackers.map((t: string, idx: number) => (
+                    <span key={idx} className="user-chip" style={{ background: 'var(--panel-sub)' }}>
+                      🔍 {t}
+                    </span>
+                  ))}
+                  {report.trackers.length === 0 && <p className="muted" style={{ margin: 0 }}>No se identificaron trackers comunes.</p>}
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 }

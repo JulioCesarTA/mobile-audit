@@ -6,8 +6,10 @@ import { DeviceFarmModule } from './device-farm/device-farm.module';
 import { PrismaModule } from './prisma/prisma.module';
 import { AuthModule } from './auth/auth.module';
 import { ReportsModule } from './reports/reports.module';
+import { MobSfModule } from './mobsf/mobsf.module';
 
 @Module({
-  imports: [PrismaModule, AuthModule, ReportsModule, ApkModule, PerformanceModule, FunctionalTestModule, DeviceFarmModule],
+  imports: [PrismaModule, AuthModule, ReportsModule, ApkModule, PerformanceModule, FunctionalTestModule, DeviceFarmModule, MobSfModule],
 })
 export class AppModule {}
+

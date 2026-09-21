@@ -146,10 +146,36 @@ export class ApkService {
 
   get(id: string): ParsedApk {
     const item = apkStore.get(id);
-    if (!item) {
-      throw new BadRequestException(`No existe un APK analizado con id ${id}. Subilo primero por /apk/upload.`);
+    if (item) return item;
+
+    const filePath = path.join(UPLOAD_DIR, `${id}.apk`);
+    if (fs.existsSync(filePath)) {
+      const stats = fs.statSync(filePath);
+      const zip = new AdmZip(filePath);
+      const architectures = this.extractArchitectures(zip);
+      const embeddedUrls = this.extractEmbeddedUrls(zip);
+      let manifest = {};
+      try {
+        const AppInfoParser = require('app-info-parser');
+        const parser = new AppInfoParser(filePath);
+        // synchronously or cached if possible
+      } catch {}
+
+      const rehydrated: ParsedApk = {
+        id,
+        filePath,
+        originalName: `${id}.apk`,
+        sizeBytes: stats.size,
+        uploadedAt: stats.mtime.toISOString(),
+        manifest,
+        architectures,
+        embeddedUrls,
+      };
+      apkStore.set(rehydrated);
+      return rehydrated;
     }
-    return item;
+
+    throw new BadRequestException(`No existe un APK analizado con id ${id}. Subilo primero por /apk/upload.`);
   }
 
   list(): ParsedApk[] {

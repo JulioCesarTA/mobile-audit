@@ -97,3 +97,35 @@ export async function getDeviceFarmRunDevices(runArn: string) {
   const res = await fetch(`${API_BASE}/device-farm/run/${encodeURIComponent(runArn)}/devices`);
   return handle(res);
 }
+
+// --- Análisis Estático de Seguridad (MobSF) ---
+
+export async function getMobSfStatus() {
+  const res = await fetch(`${API_BASE}/mobsf/status`);
+  return handle(res);
+}
+
+export async function runMobSfScan(apkId: string) {
+  const res = await fetch(`${API_BASE}/mobsf/scan/${apkId}`, {
+    method: 'POST',
+  });
+  return handle(res);
+}
+
+export async function getMobSfReport(apkId: string) {
+  const res = await fetch(`${API_BASE}/mobsf/report/${apkId}`);
+  return handle(res);
+}
+
+export function getMobSfPdfUrl(apkId: string) {
+  return `${API_BASE}/mobsf/report/${apkId}/pdf`;
+}
+
+export function getMobSfJsonUrl(apkId: string) {
+  return `${API_BASE}/mobsf/report/${apkId}/json`;
+}
+
+export function getMobSfMarkdownUrl(apkId: string) {
+  return `${API_BASE}/mobsf/report/${apkId}/markdown`;
+}
+
