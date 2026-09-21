@@ -156,7 +156,16 @@ export class FunctionalTestService {
       return { available: true, packageName, steps, passed: false, screenshot: null };
     }
 
-    const flow = flowYaml?.trim() || this.defaultFlow(packageName);
+    let flow = flowYaml?.trim() || this.defaultFlow(packageName);
+    // En fabricantes como Realme, Oppo o Xiaomi (ColorOS/MIUI en Android 11), "clearState: true"
+    // ejecuta "pm clear" vía adb shell, lo cual arroja java.lang.SecurityException (CLEAR_APP_USER_DATA).
+    // Reemplazamos por un inicio limpio con am force-stop para que sea 100% compatible.
+    if (/clearState:\s*true/i.test(flow)) {
+      flow = flow.replace(/-?\s*launchApp:\s*[\r\n]+\s*clearState:\s*true/g, '- launchApp');
+      flow = flow.replace(/\s*clearState:\s*true/g, '');
+    }
+    await execAsync(`${base} shell am force-stop ${packageName}`).catch(() => {});
+
     const flowFile = path.join(FLOWS_DIR, `${crypto.randomUUID()}.yaml`);
     fs.writeFileSync(flowFile, flow, 'utf-8');
 
