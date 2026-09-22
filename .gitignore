@@ -1,1 +1,13 @@
 .claude/
+# Ignorar todos los archivos Markdown
+*.md
+
+# Exclusión opcional: si quieres conservar tu README.md principal, descomenta la siguiente línea:
+# !README.md
+
+# Ignorar archivos generados por Gradle / compilación
+.gradle/
+build/
+*.lock
+*.bin
+*.properties
