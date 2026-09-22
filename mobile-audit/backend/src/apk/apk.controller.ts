@@ -28,7 +28,7 @@ export class ApkController {
       manifestSummary: this.summarizeManifest(parsed.manifest),
     };
   }
-
+ 
   @Get()
   list() {
     return this.apkService.list().map((p) => ({

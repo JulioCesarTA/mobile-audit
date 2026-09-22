@@ -1,5 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
-import { exec, execFile } from 'child_process';
+import { execFile } from 'child_process';
 import { promisify } from 'util';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -8,25 +8,9 @@ import * as crypto from 'crypto';
 import AdmZip = require('adm-zip');
 import { ApkService } from '../apk/apk.service';
 
-const execAsync = promisify(exec);
 const execFileAsync = promisify(execFile);
-const REGION = 'us-west-2'; // Device Farm solo existe en esta región de AWS.
+const REGION = 'us-west-2';
 const SCREENSHOTS_DIR = path.join(process.cwd(), 'uploads', 'device-farm-screenshots');
-
-/**
- * Corre los mismos flujos de Maestro (los que graba/genera el módulo funcional) contra
- * dispositivos Android REALES en la nube de AWS Device Farm, en vez de tu emulador local.
- *
- * Maestro no es un framework "nativo" en Device Farm (no aparece en su lista de tipos de test
- * como Appium/Espresso/XCTest) — se corre vía "Custom Test Environment": subís un archivo de
- * test-spec (YAML con fases install/pre_test/test/post_test, cada una son comandos de shell
- * libres) que instala Java y Maestro en el dispositivo asignado y corre el flujo. El flujo en sí
- * viaja embebido dentro de ese test-spec (un heredoc), no hace falta subirlo aparte.
- *
- * Todo esto usa `execFile` con argv en array, NUNCA un string armado a mano por `exec`: ya nos
- * pasó varias veces en este proyecto (Perfetto, Maestro) que `exec` en Windows corre todo por
- * cmd.exe, que corrompe JSON con comillas y no entiende sintaxis de bash como `$(...)`.
- */
 @Injectable()
 export class DeviceFarmService {
   private readonly logger = new Logger(DeviceFarmService.name);
@@ -36,9 +20,6 @@ export class DeviceFarmService {
     if (!fs.existsSync(SCREENSHOTS_DIR)) fs.mkdirSync(SCREENSHOTS_DIR, { recursive: true });
   }
 
-  /** Baja el zip de "Customer Artifacts" de un dispositivo, saca la primera imagen de adentro
-   * (buscamos "final.png", el que sacamos a propósito en el test-spec, o cualquier otro .png
-   * como respaldo si el flujo usó su propio takeScreenshot), y la deja servible localmente. */
   private async extractScreenshotFromBundle(zipUrl: string): Promise<string | null> {
     const res = await fetch(zipUrl);
     if (!res.ok) return null;
@@ -72,7 +53,6 @@ export class DeviceFarmService {
         this.awsPathCache = candidate;
         return candidate;
       } catch {
-        // siguiente candidato
       }
     }
     return null;
@@ -99,7 +79,6 @@ export class DeviceFarmService {
     }
   }
 
-  /** Reusa el primer proyecto de Device Farm que encuentre, o crea "mobile-audit" si no hay ninguno. */
   private async ensureProject(aws: string): Promise<string> {
     const list = await this.cli(aws, ['devicefarm', 'list-projects']);
     if (list.projects?.length) return list.projects[0].arn;
@@ -107,38 +86,55 @@ export class DeviceFarmService {
     return created.project.arn;
   }
 
-  // 4 modelos reales y distintos del catálogo de esta cuenta — el catálogo hoy solo tiene
-  // Android 17 disponible (AWS va retirando versiones viejas de su flota con el tiempo), así
-  // que la diversidad acá es de HARDWARE/pantalla, no de versión de sistema operativo.
-  private readonly DEVICE_ARNS = [
-    'arn:aws:devicefarm:us-west-2::device:82768D0E82984EB9B9C8CB599FAAB629', // Google Pixel 11 Pro XL
-    'arn:aws:devicefarm:us-west-2::device:B581CB032FB243778741BAE3FFA901D1', // Google Pixel 10
-    'arn:aws:devicefarm:us-west-2::device:C1302B64CEB7409787C701BE4856FEEB', // Google Pixel 6 Pro (Unlocked)
-    'arn:aws:devicefarm:us-west-2::device:A571183F1FF74A798C9C5DA2AEC820D8', // Google Pixel 8a
+  private readonly TIER_DEVICES: { tier: 'alta' | 'media' | 'baja'; arn: string }[] = [
+    { tier: 'alta', arn: 'arn:aws:devicefarm:us-west-2::device:82768D0E82984EB9B9C8CB599FAAB629' },
+    { tier: 'media', arn: 'arn:aws:devicefarm:us-west-2::device:A571183F1FF74A798C9C5DA2AEC820D8' },
+    { tier: 'baja', arn: 'arn:aws:devicefarm:us-west-2::device:C1302B64CEB7409787C701BE4856FEEB' },
   ];
 
-  /** Crea (o reusa) un pool con exactamente los 4 dispositivos de arriba, para correr siempre
-   * contra los mismos 4 modelos en vez de que AWS elija al azar. */
-  private async ensureDevicePool(aws: string, projectArn: string): Promise<string> {
-    const POOL_NAME = 'mobile-audit-4-dispositivos';
+  async listDevices() {
+    const st = await this.status();
+    if (!st.available) return st;
+    const aws = await this.resolveAws();
+    const result = await this.cli(aws!, ['devicefarm', 'list-devices']);
+    const devices = (result.devices || [])
+      .filter((d: any) => d.platform === 'ANDROID')
+      .map((d: any) => ({
+        arn: d.arn,
+        name: d.name,
+        manufacturer: d.manufacturer,
+        model: d.model,
+        formFactor: d.formFactor,
+        os: d.os,
+        availability: d.availability,
+      }));
+    return { available: true, devices };
+  }
+
+  // Junta los ARN elegidos por el usuario en un pool privado, reutilizándolo si ya
+  // se armó ese mismo grupo de dispositivos antes (el nombre es determinístico según
+  // los ARN, así no se acumulan pools nuevos en cada corrida con la misma selección).
+  private async ensureDevicePool(aws: string, projectArn: string, deviceArns: string[]): Promise<string> {
+    const sorted = [...deviceArns].sort();
+    const hash = crypto.createHash('sha1').update(sorted.join(',')).digest('hex').slice(0, 12);
+    const poolName = `mobile-audit-${hash}`;
     const list = await this.cli(aws, ['devicefarm', 'list-device-pools', '--arn', projectArn, '--type', 'PRIVATE']);
-    const existing = list.devicePools?.find((p: any) => p.name === POOL_NAME);
+    const existing = list.devicePools?.find((p: any) => p.name === poolName);
     if (existing) return existing.arn;
-    const rules = JSON.stringify([{ attribute: 'ARN', operator: 'IN', value: JSON.stringify(this.DEVICE_ARNS) }]);
+    const rules = JSON.stringify([{ attribute: 'ARN', operator: 'IN', value: JSON.stringify(sorted) }]);
     const created = await this.cli(aws, [
       'devicefarm',
       'create-device-pool',
       '--project-arn',
       projectArn,
       '--name',
-      POOL_NAME,
+      poolName,
       '--rules',
       rules,
     ]);
     return created.devicePool.arn;
   }
 
-  /** Sube un archivo a Device Farm: pide una URL prefirmada, hace PUT del contenido, y espera a que quede listo. */
   private async uploadFile(aws: string, projectArn: string, filePath: string, name: string, type: string): Promise<string> {
     const created = await this.cli(aws, ['devicefarm', 'create-upload', '--project-arn', projectArn, '--name', name, '--type', type]);
     const { arn, url } = created.upload;
@@ -156,19 +152,7 @@ export class DeviceFarmService {
     throw new Error(`Timeout esperando que Device Farm procese ${name}.`);
   }
 
-  /**
-   * Test-spec de "Custom Test Environment": instala Java+Maestro y corre el flujo embebido.
-   * Escribimos el flow.yaml con un `echo` por línea (en vez de un heredoc multilínea) para no
-   * pelear con la indentación de YAML anidado dentro de YAML — un heredoc ahí requiere que todo
-   * quede alineado bajo el `|` del bloque, pero el propio flujo de Maestro trae un `---` que
-   * SIEMPRE tiene que ir en la columna 0 para ser válido, así que no se puede indentar. Probado:
-   * eso es justo lo que rechazaba AWS con "failed to read your yaml file".
-   */
   private buildTestSpec(flowYaml: string): string {
-    // Cada línea del comando shell va, ella misma, encomillada como UN string YAML (comillas
-    // dobles): sin esto, cualquier línea con "algo: valor" (como "appId: com.tu.app" o
-    // "- tapOn: \"Ingresar\"") se interpreta como un mapa YAML anidado, no como texto — probado
-    // contra AWS real, rompía la mitad de las líneas silenciosamente.
     const echoLines = flowYaml
       .split('\n')
       .filter((l) => l.length > 0)
@@ -184,8 +168,6 @@ phases:
   install:
     commands:
       - curl -Ls "https://get.maestro.mobile.dev" | bash
-      # El JDK que trae el host de Device Farm por default es muy viejo para Maestro 2.x (pide
-      # Java 17+) — instalamos uno propio en vez de depender del que ya esté en el PATH.
       - curl -Ls -o jdk17.tar.gz "https://api.adoptium.net/v3/binary/latest/17/ga/linux/x64/jdk/hotspot/normal/eclipse"
       - mkdir -p $HOME/jdk17 && tar -xzf jdk17.tar.gz -C $HOME/jdk17 --strip-components=1
   pre_test:
@@ -196,10 +178,6 @@ ${echoLines}
       - export JAVA_HOME="$HOME/jdk17" && export PATH="$JAVA_HOME/bin:$PATH:$HOME/.maestro/bin" && maestro test flow.yaml
   post_test:
     commands:
-      # Maestro guarda sus propias capturas (takeScreenshot) en su carpeta de trabajo local, que
-      # NO se archiva sola — hay que copiarlas a mano a $DEVICEFARM_LOG_DIR para que Device Farm
-      # las suba como artifact recuperable. Sacamos además una captura final garantizada por las
-      # dudas de que el flujo no haya usado takeScreenshot.
       - adb shell screencap -p /sdcard/df-final.png && adb pull /sdcard/df-final.png $DEVICEFARM_LOG_DIR/final.png
       - find . -maxdepth 3 -iname "*.png" -exec cp {} $DEVICEFARM_LOG_DIR/ \\; || true
 artifacts:
@@ -207,9 +185,10 @@ artifacts:
 `;
   }
 
-  async run(apkId: string, flowYaml: string) {
+  async run(apkId: string, flowYaml: string, deviceArns?: string[]) {
     const st = await this.status();
     if (!st.available) return st;
+    const elegidos = deviceArns?.length ? deviceArns : this.TIER_DEVICES.map((d) => d.arn);
     const aws = await this.resolveAws();
     const apk = this.apkService.get(apkId);
 
@@ -225,10 +204,6 @@ artifacts:
     fs.unlink(specPath, () => {});
     this.logger.log(`Device Farm: test-spec subido ${specArn}`);
 
-    // Aunque el entorno de test es 100% custom (el test-spec manda), Device Farm igual exige
-    // un testPackageArn válido para el tipo APPIUM_NODE — probado: sin esto, ScheduleRun tira
-    // NotFoundException. Subimos un paquete Appium Node mínimo de relleno; su contenido nunca
-    // se ejecuta porque la fase "test" del test-spec la pisa por completo.
     const placeholderZip = path.join(os.tmpdir(), `devicefarm-placeholder-${Date.now()}.zip`);
     const zip = new AdmZip();
     zip.addFile('tests/package.json', Buffer.from('{"name":"placeholder","version":"1.0.0"}'));
@@ -237,8 +212,8 @@ artifacts:
     fs.unlink(placeholderZip, () => {});
     this.logger.log(`Device Farm: paquete de relleno subido ${testPackageArn}`);
 
-    const devicePoolArn = await this.ensureDevicePool(aws!, projectArn);
-    this.logger.log(`Device Farm: usando pool de 4 dispositivos ${devicePoolArn}`);
+    const devicePoolArn = await this.ensureDevicePool(aws!, projectArn, elegidos);
+    this.logger.log(`Device Farm: usando pool de ${elegidos.length} dispositivo(s) elegidos ${devicePoolArn}`);
 
     const runName = `mobile-audit-${Date.now()}`;
     const scheduled = await this.cli(aws!, [
@@ -274,10 +249,6 @@ artifacts:
     };
   }
 
-  /**
-   * Detalle por dispositivo: uno por cada teléfono del pool, con su estado, minutos usados y la
-   * captura de pantalla final (URL prefirmada de S3, lista para poner en un <img> directo).
-   */
   async getRunDevices(runArn: string) {
     const aws = await this.resolveAws();
     if (!aws) return { available: false, message: 'No se encontró la AWS CLI.' };
@@ -296,9 +267,6 @@ artifacts:
             const test = tests.tests?.[0];
             if (test) {
               const artifacts = await this.cli(aws, ['devicefarm', 'list-artifacts', '--arn', test.arn, '--type', 'FILE']);
-              // Lo que copiamos a $DEVICEFARM_LOG_DIR en el test-spec no llega como un PNG
-              // suelto: Device Farm empaqueta toda esa carpeta en UN zip ("Customer Artifacts")
-              // — hay que bajarlo y sacar la imagen de adentro.
               const bundle = artifacts.artifacts?.find((a: any) => a.name === 'Customer Artifacts' && a.extension === 'zip');
               if (bundle) screenshotUrl = await this.extractScreenshotFromBundle(bundle.url);
             }
@@ -306,8 +274,10 @@ artifacts:
         } catch (err: any) {
           this.logger.warn(`No se pudo sacar la captura para ${job.device?.name}: ${err.message}`);
         }
+        const tier = this.TIER_DEVICES.find((d) => d.arn === job.device?.arn)?.tier || null;
         return {
           device: job.device?.name,
+          tier,
           os: job.device?.os,
           status: job.status,
           result: job.result,
@@ -317,11 +287,13 @@ artifacts:
       }),
     );
 
+    const tierOrder = { alta: 0, media: 1, baja: 2 } as const;
+    devices.sort((a, b) => (tierOrder[a.tier as keyof typeof tierOrder] ?? 9) - (tierOrder[b.tier as keyof typeof tierOrder] ?? 9));
+
     return { available: true, devices };
   }
 
   private consoleUrl(runArn: string): string {
-    // arn:aws:devicefarm:us-west-2:ACCOUNT:run:PROJECT_ID/RUN_ID
     const idPart = runArn.split(':run:')[1] || '';
     const [projectId, runId] = idPart.split('/');
     return `https://${REGION}.console.aws.amazon.com/devicefarm/home?region=${REGION}#/mobile/projects/${projectId}/runs/${runId}`;

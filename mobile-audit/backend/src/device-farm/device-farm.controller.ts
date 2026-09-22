@@ -11,9 +11,14 @@ export class DeviceFarmController {
     return this.service.status();
   }
 
+  @Get('devices')
+  listDevices() {
+    return this.service.listDevices();
+  }
+
   @Post('apk/:apkId')
-  run(@Param('apkId') apkId: string, @Body() body: { flowYaml: string }) {
-    return this.service.run(apkId, body.flowYaml);
+  run(@Param('apkId') apkId: string, @Body() body: { flowYaml: string; deviceArns?: string[] }) {
+    return this.service.run(apkId, body.flowYaml, body.deviceArns);
   }
 
   @Get('run/:runArn')

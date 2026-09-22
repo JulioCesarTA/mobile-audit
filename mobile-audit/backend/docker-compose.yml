@@ -1,0 +1,24 @@
+services:
+  db:
+    image: postgres:16
+    environment:
+      POSTGRES_DB: mobile_audit
+      POSTGRES_USER: mobile_audit
+      POSTGRES_PASSWORD: mobile_audit_dev
+    ports:
+      - "5433:5432"
+    volumes:
+      - db_data:/var/lib/postgresql/data
+
+  mobsf:
+    image: opensecurity/mobile-security-framework-mobsf:latest
+    ports:
+      - "8000:8000"
+    environment:
+      - MOBSF_API_KEY=mobile_audit_mobsf_api_key_2026
+    volumes:
+      - mobsf_data:/root/.MobSF
+
+volumes:
+  db_data:
+  mobsf_data:
