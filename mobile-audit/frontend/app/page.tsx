@@ -771,25 +771,25 @@ function MobSfView({ apk, status, report, scanning, onRunScan }: any) {
                 </div>
               ) : (
                 filteredFindings.map((f: any, idx: number) => (
-                  <div key={idx} className={`finding-card ${f.severity}`}>
-                    <div className="flex-row-between" style={{ marginBottom: 6 }}>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                        <span className={`badge ${f.severity}`}>{f.severity}</span>
-                        <span style={{ fontSize: 14, fontWeight: 700, color: '#fff' }}>{f.title}</span>
+                  <div key={idx} className={`finding-card ${f.severity}`} style={{ overflow: 'hidden' }}>
+                    <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'flex-start', gap: 8, marginBottom: 6, justifyContent: 'space-between' }}>
+                      <div style={{ display: 'flex', alignItems: 'flex-start', gap: 10, flex: '1 1 auto', minWidth: 0 }}>
+                        <span className={`badge ${f.severity}`} style={{ flexShrink: 0 }}>{f.severity}</span>
+                        <span style={{ fontSize: 14, fontWeight: 700, color: '#fff', wordBreak: 'break-word', overflowWrap: 'anywhere' }}>{f.title}</span>
                       </div>
-                      <div style={{ display: 'flex', gap: 8, fontSize: 11, color: 'var(--muted)' }}>
-                        {f.cwe && <span className="mono">{f.cwe}</span>}
+                      <div style={{ display: 'flex', gap: 8, fontSize: 11, color: 'var(--muted)', flexShrink: 0, flexWrap: 'wrap' }}>
+                        {f.cwe && <span className="mono" style={{ wordBreak: 'break-all' }}>{f.cwe}</span>}
                         {f.cvss && <span>CVSS: <strong>{f.cvss}</strong></span>}
                       </div>
                     </div>
                     <div style={{ fontSize: 12, color: 'var(--muted)', marginBottom: 6 }}>
                       Categoría: <strong>{f.category}</strong>
                     </div>
-                    <p style={{ fontSize: 13, color: 'var(--text-dim)', margin: '0 0 6px' }}>
+                    <p style={{ fontSize: 13, color: 'var(--text-dim)', margin: '0 0 6px', wordBreak: 'break-word', overflowWrap: 'anywhere' }}>
                       {f.description}
                     </p>
                     {f.recommendation && (
-                      <div className="finding-rec-box">
+                      <div className="finding-rec-box" style={{ wordBreak: 'break-word', overflowWrap: 'anywhere' }}>
                         <strong>Recomendación de Seguridad:</strong> {f.recommendation}
                       </div>
                     )}
@@ -894,11 +894,13 @@ function MobSfView({ apk, status, report, scanning, onRunScan }: any) {
                 {report.secrets.length === 0 ? (
                   <p className="muted" style={{ margin: 0 }}>No se descubrieron llaves de API o tokens expuestos en texto plano.</p>
                 ) : (
-                  report.secrets.map((sec: string, idx: number) => (
-                    <div key={idx} className="finding risk" style={{ margin: '6px 0', padding: '8px 12px' }}>
-                      <span className="mono" style={{ fontSize: 12 }}>{sec}</span>
-                    </div>
-                  ))
+                  <div style={{ maxHeight: 320, overflowY: 'auto' }}>
+                    {report.secrets.map((sec: string, idx: number) => (
+                      <div key={idx} className="finding risk" style={{ margin: '6px 0', padding: '8px 12px', overflow: 'hidden' }}>
+                        <span className="mono" style={{ fontSize: 12, wordBreak: 'break-all', overflowWrap: 'anywhere', display: 'block' }}>{sec}</span>
+                      </div>
+                    ))}
+                  </div>
                 )}
               </div>
 
