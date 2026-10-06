@@ -1,0 +1,19 @@
+**/node_modules
+**/.next
+**/dist
+**/.env
+**/.env.local
+**/tsconfig.tsbuildinfo
+**/.git
+**/.gitignore
+
+# Solo se empaquetan backend y frontend
+mobile_app
+sample-app
+dart-sample-app-source
+*.md
+
+# Datos locales / binarios de herramientas (adb, maestro, perfetto no sirven en Railway)
+backend/uploads
+backend/tools
+backend/docker-compose.yml
