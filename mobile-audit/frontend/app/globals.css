@@ -577,6 +577,10 @@ button.outline-accent:hover:not(:disabled) {
   color: var(--accent);
   border-color: rgba(56, 189, 248, 0.3);
 }
+select.quick-tag option {
+  background: #0f172a;
+  color: #e2e8f0;
+}
 
 textarea.code-area {
   width: 100%;

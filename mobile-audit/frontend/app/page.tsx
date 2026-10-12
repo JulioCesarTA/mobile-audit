@@ -966,6 +966,87 @@ function StatusBanner({ status }: { status: any }) {
   return null;
 }
 
+const FLOW_PRESETS: { id: string; label: string; yaml: string }[] = [
+  {
+    id: 'sample-app',
+    label: 'Sample App (com.mobileaudit.sample)',
+    yaml: `appId: com.mobileaudit.sample
+---
+- launchApp:
+    clearState: true
+- tapOn: "Usuario"
+- inputText: "admin"
+- tapOn: "Contraseña"
+- inputText: "1234"
+- tapOn: "INGRESAR"
+- assertVisible: "Bienvenido, admin"
+- tapOn: "CREAR PRODUCTO"
+- tapOn: "Nombre del producto"
+- inputText: "Mochila"
+- tapOn: "Precio"
+- inputText: "40"
+- tapOn: "GUARDAR"
+- assertVisible: "Mochila - $40"
+- tapOn: "COMPRAR"
+- assertVisible: "Compra confirmada.*"
+- tapOn: "VOLVER"
+- tapOn: "CERRAR SESIÓN"
+- assertVisible: "INGRESAR"
+- tapOn: "CREAR CUENTA"
+- tapOn: "Nuevo usuario"
+- inputText: "cliente1"
+- tapOn: "Nueva contraseña"
+- inputText: "clave123"
+- tapOn: "REGISTRARSE"
+- assertVisible: "Bienvenido, cliente1"
+- tapOn: "CERRAR SESIÓN"
+- assertVisible: "INGRESAR"
+- takeScreenshot: flujo-completo-ok`,
+  },
+  {
+    id: 'modern-store',
+    label: 'Modern Store (android15only)',
+    yaml: `appId: com.testapp.android15only.modern_store
+---
+- launchApp:
+    clearState: true
+
+# 1. Inicio de Sesión con Administrador
+- tapOn: "Usuario"
+- inputText: "admin"
+- tapOn: "Contraseña"
+- inputText: "1234"
+- tapOn: "INGRESAR"
+- assertVisible: "Bienvenido, admin"
+
+# 2. Creación de Producto
+- tapOn: "CREAR PRODUCTO"
+- tapOn: "Nombre del producto"
+- inputText: "Mochila"
+- tapOn: "Precio"
+- inputText: "40"
+- tapOn: "GUARDAR"
+
+# 3. Cierre de Sesión de Administrador
+- tapOn: "CERRAR SESIÓN"
+- assertVisible: "INGRESAR"
+
+# 4. Registro de Nuevo Usuario (Cliente)
+- tapOn: "CREAR CUENTA"
+- tapOn: "Nuevo usuario"
+- inputText: "cliente1"
+- tapOn: "Nueva contraseña"
+- inputText: "clave123"
+- tapOn: "REGISTRARSE"
+- assertVisible: "Bienvenido, cliente1"
+
+# 5. Cierre de Sesión y Captura Final
+- tapOn: "CERRAR SESIÓN"
+- assertVisible: "INGRESAR"
+- takeScreenshot: flujo-completo-ok`,
+  },
+];
+
 function FuncionalTab({ status, result, running, flowYaml, onFlowYamlChange, onRun }: any) {
   function insertSample(type: 'simple' | 'advanced') {
     if (type === 'simple') {
@@ -976,6 +1057,8 @@ function FuncionalTab({ status, result, running, flowYaml, onFlowYamlChange, onR
       );
     }
   }
+
+  const activePreset = FLOW_PRESETS.find((p) => p.yaml === flowYaml)?.id ?? '';
 
   return (
     <div>
@@ -1004,6 +1087,21 @@ function FuncionalTab({ status, result, running, flowYaml, onFlowYamlChange, onR
           </div>
 
           <div className="yaml-quick-actions">
+            <select
+              id="flow-preset-select"
+              className="quick-tag"
+              value={activePreset}
+              onChange={(e) => {
+                const preset = FLOW_PRESETS.find((p) => p.id === e.target.value);
+                if (preset) onFlowYamlChange(preset.yaml);
+              }}
+              style={{ cursor: 'pointer' }}
+            >
+              <option value="" disabled>📋 Flujos precargados…</option>
+              {FLOW_PRESETS.map((p) => (
+                <option key={p.id} value={p.id}>{p.label}</option>
+              ))}
+            </select>
             <button type="button" className="quick-tag" onClick={() => insertSample('simple')}>
               + Flujo Básico
             </button>
@@ -1020,7 +1118,7 @@ function FuncionalTab({ status, result, running, flowYaml, onFlowYamlChange, onR
 
         <textarea
           className="code-area"
-          rows={5}
+          rows={flowYaml ? 14 : 5}
           placeholder={'# Si se deja vacío, abrirá la app automáticamente y tomará una captura\nappId: com.ejemplo.app\n---\n- launchApp\n- tapOn: "Ingresar"'}
           value={flowYaml}
           onChange={(e) => onFlowYamlChange(e.target.value)}
