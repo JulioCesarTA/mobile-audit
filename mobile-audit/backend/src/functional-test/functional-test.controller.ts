@@ -1,10 +1,15 @@
-import { Controller, Get, NotFoundException, Param, Post, Body, Res } from '@nestjs/common';
+import { Controller, Get, NotFoundException, Param, Post, Body, Optional, Req, Res, UseGuards } from '@nestjs/common';
 import type { Response } from 'express';
 import { FunctionalTestService } from './functional-test.service';
+import { HistoryService } from '../history/history.service';
+import { OptionalJwtGuard } from '../auth/optional-jwt.guard';
 
 @Controller('functional-test')
 export class FunctionalTestController {
-  constructor(private readonly service: FunctionalTestService) {}
+  constructor(
+    private readonly service: FunctionalTestService,
+    @Optional() private readonly history?: HistoryService,
+  ) {}
 
   @Get('status')
   status() {
@@ -16,14 +21,21 @@ export class FunctionalTestController {
     return this.service.listDevices();
   }
 
+  // Con sesión iniciada, cada prueba queda en el historial del usuario (lo leen los reportes).
   @Post('apk/:apkId')
-  run(@Param('apkId') apkId: string, @Body() body: { flowYaml?: string }) {
-    return this.service.runSmokeTest(apkId, body?.flowYaml);
+  @UseGuards(OptionalJwtGuard)
+  async run(@Param('apkId') apkId: string, @Body() body: { flowYaml?: string }, @Req() req: any) {
+    const result = await this.service.runSmokeTest(apkId, body?.flowYaml);
+    await this.history?.saveFunctional(req?.user?.id, body?.flowYaml, result);
+    return result;
   }
 
   @Post('apk/:apkId/multi')
-  runMulti(@Param('apkId') apkId: string, @Body() body: { flowYaml?: string }) {
-    return this.service.runOnAllConnectedDevices(apkId, body?.flowYaml);
+  @UseGuards(OptionalJwtGuard)
+  async runMulti(@Param('apkId') apkId: string, @Body() body: { flowYaml?: string }, @Req() req: any) {
+    const result = await this.service.runOnAllConnectedDevices(apkId, body?.flowYaml);
+    await this.history?.savePortabilityUsb(req?.user?.id, body?.flowYaml, result);
+    return result;
   }
 
   @Get('screenshot/:filename')

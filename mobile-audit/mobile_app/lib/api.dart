@@ -9,7 +9,8 @@ class ApiException implements Exception {
 }
 
 class Api {
-  static const String baseUrl = 'http://localhost:3001';
+  // Servidor desplegado en AWS. Para otro backend: flutter build apk --dart-define=API_BASE=http://...
+  static const String baseUrl = String.fromEnvironment('API_BASE', defaultValue: 'https://18.228.79.25/api');
 
   static Future<Map<String, dynamic>> _handle(http.Response res) async {
     final data = jsonDecode(res.body) as Map<String, dynamic>;

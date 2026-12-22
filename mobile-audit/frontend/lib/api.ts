@@ -1,5 +1,13 @@
 export const API_BASE = process.env.NEXT_PUBLIC_API_BASE || 'http://localhost:3001';
 
+// Con la sesión iniciada, las pruebas se guardan en el historial del usuario (para los reportes).
+function jsonConSesion(): Record<string, string> {
+  const h: Record<string, string> = { 'Content-Type': 'application/json' };
+  const token = typeof window !== 'undefined' ? localStorage.getItem('mobile-audit-token') : null;
+  if (token) h.Authorization = `Bearer ${token}`;
+  return h;
+}
+
 async function handle(res: Response) {
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
@@ -45,7 +53,7 @@ export async function getFunctionalStatus() {
 export async function runFunctionalTest(apkId: string, flowYaml?: string) {
   const res = await fetch(`${API_BASE}/functional-test/apk/${apkId}`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: jsonConSesion(),
     body: JSON.stringify({ flowYaml }),
   });
   return handle(res);
@@ -61,7 +69,7 @@ export async function getConnectedDevices() {
 export async function runMultiDevice(apkId: string, flowYaml?: string) {
   const res = await fetch(`${API_BASE}/functional-test/apk/${apkId}/multi`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: jsonConSesion(),
     body: JSON.stringify({ flowYaml }),
   });
   return handle(res);
@@ -82,7 +90,7 @@ export async function getDeviceFarmDevices() {
 export async function runDeviceFarm(apkId: string, flowYaml: string, deviceArns?: string[]) {
   const res = await fetch(`${API_BASE}/device-farm/apk/${apkId}`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: jsonConSesion(),
     body: JSON.stringify({ flowYaml, deviceArns }),
   });
   return handle(res);

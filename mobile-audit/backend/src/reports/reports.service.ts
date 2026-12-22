@@ -3,7 +3,7 @@ import { PrismaService } from '../prisma/prisma.service';
 
 type Tipo = 'rendimiento' | 'portabilidad' | 'flujos' | 'todo';
 
-const OLLAMA_URL = 'http://localhost:11434/api/generate';
+const OLLAMA_URL = `${(process.env.OLLAMA_URL || 'http://localhost:11434').replace(/\/$/, '')}/api/generate`;
 const MODEL = process.env.OLLAMA_REPORTS_MODEL || 'llama3.1:8b';
 
 @Injectable()

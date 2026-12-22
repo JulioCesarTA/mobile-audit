@@ -11,3 +11,5 @@ build/
 *.lock
 *.bin
 *.properties
+# Reportes de cobertura generados por las pruebas
+coverage/

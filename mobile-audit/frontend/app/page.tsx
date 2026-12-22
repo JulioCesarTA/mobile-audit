@@ -20,6 +20,7 @@ import {
   getMobSfJsonUrl,
   getMobSfMarkdownUrl,
 } from '@/lib/api';
+import DetalleRendimiento, { Veredicto, evaluar } from './detalle-rendimiento';
 
 export default function Home() {
   const router = useRouter();
@@ -968,6 +969,16 @@ function StatusBanner({ status }: { status: any }) {
 
 const FLOW_PRESETS: { id: string; label: string; yaml: string }[] = [
   {
+    id: 'sample-app-corta',
+    label: 'Sample App: prueba corta (menos de 1 min)',
+    yaml: `appId: com.mobileaudit.sample
+---
+- launchApp
+- tapOn: "Usuario"
+- inputText: "admin"
+- assertVisible: "admin"`,
+  },
+  {
     id: 'sample-app',
     label: 'Sample App (com.mobileaudit.sample)',
     yaml: `appId: com.mobileaudit.sample
@@ -1275,6 +1286,7 @@ function RendimientoDeEsteFlujo({ perf }: { perf: any }) {
 
   const jank = perf.rendering?.jankyPercent ?? 0;
   const jankStatus = jank < 5 ? 'ok' : jank < 15 ? 'warning' : 'risk';
+  const veredictos = evaluar(perf);
 
   return (
     <div style={{ marginTop: 22, marginBottom: 20 }}>
@@ -1299,6 +1311,7 @@ function RendimientoDeEsteFlujo({ perf }: { perf: any }) {
           </div>
           <div className="label">Tiempo de arranque</div>
           <div className="subnote">Desde lanzamiento a primer frame</div>
+          {veredictos.arranque && <Veredicto {...veredictos.arranque} />}
         </div>
 
         {/* CPU */}
@@ -1322,7 +1335,10 @@ function RendimientoDeEsteFlujo({ perf }: { perf: any }) {
             <span style={{ fontSize: 13, fontWeight: 500, color: 'var(--muted)', marginLeft: 4 }}>ms</span>
           </div>
           <div className="label">CPU Total Usada</div>
-          <div className="subnote">Tiempo acumulado en procesador</div>
+          <div className="subnote">
+            {perf.detalle?.cpu ? `Promedio ${perf.detalle.cpu.promedioPct}% de un núcleo` : 'Tiempo acumulado en procesador'}
+          </div>
+          {veredictos.cpu && <Veredicto {...veredictos.cpu} />}
         </div>
 
         {/* RAM */}
@@ -1342,6 +1358,7 @@ function RendimientoDeEsteFlujo({ perf }: { perf: any }) {
           </div>
           <div className="label">Memoria {perf.memoria?.maxRssMb ? 'Pico (RSS)' : 'Final (PSS)'}</div>
           <div className="subnote">Consumo de memoria RAM</div>
+          {veredictos.memoria && <Veredicto {...veredictos.memoria} />}
         </div>
 
         {/* Battery */}
@@ -1377,7 +1394,12 @@ function RendimientoDeEsteFlujo({ perf }: { perf: any }) {
             {perf.rendering?.available ? `${perf.rendering.jankyPercent}%` : '—'}
           </div>
           <div className="label">Frames con Jank</div>
-          <div className="subnote">Fotogramas que cayeron de 60fps</div>
+          <div className="subnote">
+            {perf.rendering?.available
+              ? `${perf.rendering.jankyFrames} de ${perf.rendering.totalFrames} tardaron más que su plazo`
+              : 'Fotogramas que tardaron más que su plazo'}
+          </div>
+          {veredictos.jank && <Veredicto {...veredictos.jank} />}
         </div>
       </div>
 
@@ -1393,6 +1415,8 @@ function RendimientoDeEsteFlujo({ perf }: { perf: any }) {
       {!perf.rendering?.available && perf.rendering?.note && (
         <div className="finding warning" style={{ marginTop: 8 }}>{perf.rendering.note}</div>
       )}
+
+      <DetalleRendimiento detalle={perf.detalle} />
     </div>
   );
 }
@@ -1515,6 +1539,15 @@ function PortabilidadUsbTab({ devices, onRefresh, refreshing, running, result, f
               </div>
             ))}
           </div>
+
+          {result.devices.map((d: any, i: number) =>
+            d.performance ? (
+              <div key={i} style={{ marginTop: 28 }}>
+                <h3>Rendimiento en {d.model}</h3>
+                <RendimientoDeEsteFlujo perf={d.performance} />
+              </div>
+            ) : null,
+          )}
         </div>
       )}
     </div>

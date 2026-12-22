@@ -60,8 +60,9 @@ model PortabilityRun {
   id         String   @id @default(uuid())
   userId     String   @map("user_id")
   yamlFlowId String   @map("yaml_flow_id")
-  awsRunArn  String   @map("aws_run_arn")
-  consoleUrl String   @map("console_url")
+  origin     String   @default("aws")
+  awsRunArn  String?  @map("aws_run_arn")
+  consoleUrl String?  @map("console_url")
   createdAt  DateTime @default(now()) @map("created_at")
 
   user     User                @relation(fields: [userId], references: [id])

@@ -1185,3 +1185,54 @@ input[type="number"]:focus {
   background: rgba(255, 255, 255, 0.02);
 }
 
+
+/* Detalle de rendimiento (traza de Perfetto) */
+.perf-grid {
+  --perf-serie: #0284c7;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(320px, 100%), 1fr));
+  gap: 14px;
+  margin-bottom: 14px;
+}
+.perf-panel {
+  background: var(--panel-solid);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: 16px;
+  min-width: 0;
+}
+.perf-panel h4 { font-size: 14px; margin: 0; }
+.perf-nota { font-size: 12px; color: var(--muted); margin: 4px 0 12px; line-height: 1.45; }
+.perf-limite { font-size: 11px; color: var(--muted); margin-top: 5px; }
+.perf-subtitulo { font-size: 12px; color: var(--text-dim); margin: 14px 0 8px; }
+.perf-tecnico { display: block; font-size: 11px; color: var(--muted); font-weight: 400; overflow-wrap: anywhere; }
+.perf-curva { width: 100%; height: auto; display: block; touch-action: pan-y; }
+.perf-curva text { font-size: 11px; fill: var(--muted); }
+@media (max-width: 600px) { .perf-curva text { font-size: 14px; } }
+.perf-curva:focus-visible { outline: 2px solid var(--border-focus); border-radius: 6px; }
+.perf-globo {
+  position: absolute;
+  top: 6px;
+  pointer-events: none;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 5px 9px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.perf-globo span { color: var(--muted); }
+.perf-barras { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
+.perf-barra-texto { display: flex; justify-content: space-between; gap: 12px; font-size: 12.5px; margin-bottom: 4px; }
+.perf-barra-texto strong { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.perf-barra-fondo { height: 8px; }
+.perf-barra-fondo div { height: 100%; min-width: 2px; background: var(--perf-serie); border-radius: 0 4px 4px 0; }
+.perf-datos { margin: 0; font-size: 12.5px; }
+.perf-datos > div { display: flex; justify-content: space-between; gap: 12px; padding: 6px 0; border-bottom: 1px solid var(--border-subtle); }
+.perf-datos dt { color: var(--text-dim); }
+.perf-datos dd { margin: 0; font-weight: 700; white-space: nowrap; }
+.perf-tabla { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+.perf-tabla th { text-align: right; color: var(--muted); font-weight: 600; padding: 4px 6px; }
+.perf-tabla td { text-align: right; padding: 6px; border-top: 1px solid var(--border-subtle); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.perf-tabla th:first-child, .perf-tabla td:first-child { text-align: left; padding-left: 0; white-space: normal; }
+.perf-detalle summary { cursor: pointer; font-size: 12px; color: var(--muted); margin-top: 8px; }
